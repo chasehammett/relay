@@ -1,0 +1,21 @@
+{
+  "agents": {
+    "planner":         { "type": "cli", "command": ["./planner.sh", "{prompt}"] },
+    "worker":          { "type": "cli", "command": ["./worker.sh", "{prompt}"] },
+    "backup-worker":   { "type": "cli", "command": ["./worker.sh", "{prompt}"] },
+    "verifier":        { "type": "cli", "command": ["./verifier.sh", "{prompt}"] },
+    "backup-verifier": { "type": "cli", "command": ["./verifier.sh", "{prompt}"] }
+  },
+  "roles": { "planner": "planner", "worker": "worker", "escalation": "backup-worker", "verifier": "verifier" },
+  "gates": [ { "name": "build", "run": "go build ./..." }, { "name": "vet", "run": "go vet ./..." } ],
+  "max_attempts": 2,
+  "escalation_attempts": 1,
+  "parallel": 1,
+  "max_rounds": 2,
+  "resilience": {
+    "call_retries": 1,
+    "backoff_seconds": 0.05,
+    "breaker_threshold": 3,
+    "fallbacks": { "worker": "backup-worker", "verifier": "backup-verifier" }
+  }
+}

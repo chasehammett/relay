@@ -2,13 +2,11 @@
 package config
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"time"
-
-	"github.com/chasehammett/relay/internal/agent"
+	"path/filepath"
+	"strings"
 )
 
 type AgentSpec struct {
@@ -53,6 +51,48 @@ type Config struct {
 	Parallel           int                  `json:"parallel"`            // workers at once
 	MaxRounds          int                  `json:"max_rounds"`          // verify -> fix -> verify cycles
 	BudgetUSD          float64              `json:"budget_usd,omitempty"`
+	Resilience         Resilience           `json:"resilience,omitempty"`
+}
+
+// Resilience controls how relay survives agents that crash, time out or
+// return errors. It applies to every role.
+type Resilience struct {
+	// CallRetries is how many extra times a failed agent call is retried
+	// before moving to the agent's fallback. Default 2; set 0 to disable.
+	CallRetries *int `json:"call_retries,omitempty"`
+	// BackoffSeconds is the delay before the first retry. It doubles on each
+	// retry, with jitter. Default 2.
+	BackoffSeconds float64 `json:"backoff_seconds,omitempty"`
+	// BreakerThreshold is how many consecutive failures take an agent out of
+	// the rest of the run, so a dead endpoint stops costing time. Default 3.
+	BreakerThreshold int `json:"breaker_threshold,omitempty"`
+	// Fallbacks maps an agent to the agent used when it keeps failing,
+	// e.g. {"ergo": "claude"}. Chains are followed; cycles are rejected.
+	Fallbacks map[string]string `json:"fallbacks,omitempty"`
+}
+
+// Retries returns the configured call retries, or the default.
+func (r Resilience) Retries() int {
+	if r.CallRetries == nil {
+		return 2
+	}
+	return max(0, *r.CallRetries)
+}
+
+// Backoff returns the first retry delay in seconds.
+func (r Resilience) Backoff() float64 {
+	if r.BackoffSeconds <= 0 {
+		return 2
+	}
+	return r.BackoffSeconds
+}
+
+// Threshold returns the circuit-breaker threshold.
+func (r Resilience) Threshold() int {
+	if r.BreakerThreshold <= 0 {
+		return 3
+	}
+	return r.BreakerThreshold
 }
 
 func Load(path string) (*Config, error) {
@@ -65,7 +105,26 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	c.defaults()
+	c.resolveCommands(filepath.Dir(path))
 	return &c, c.Validate()
+}
+
+// resolveCommands makes "./x" and "../x" agent commands relative to the
+// config file, not to whichever worktree the agent happens to run in.
+func (c *Config) resolveCommands(dir string) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return
+	}
+	for name, a := range c.Agents {
+		if a.Type == "cli" && len(a.Command) > 0 &&
+			(strings.HasPrefix(a.Command[0], "./") || strings.HasPrefix(a.Command[0], "../")) {
+			cmd := append([]string(nil), a.Command...)
+			cmd[0] = filepath.Join(abs, cmd[0])
+			a.Command = cmd
+			c.Agents[name] = a
+		}
+	}
 }
 
 func (c *Config) defaults() {
@@ -99,6 +158,21 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("roles.escalation refers to unknown agent %q", c.Roles.Escalation)
 		}
 	}
+	for from, to := range c.Resilience.Fallbacks {
+		if _, ok := c.Agents[from]; !ok {
+			return fmt.Errorf("resilience.fallbacks: unknown agent %q", from)
+		}
+		if _, ok := c.Agents[to]; !ok {
+			return fmt.Errorf("resilience.fallbacks: %s falls back to unknown agent %q", from, to)
+		}
+		seen := map[string]bool{from: true}
+		for next, ok := to, true; ok; next, ok = c.Resilience.Fallbacks[next] {
+			if seen[next] {
+				return fmt.Errorf("resilience.fallbacks: cycle through %q", next)
+			}
+			seen[next] = true
+		}
+	}
 	for name, a := range c.Agents {
 		switch a.Type {
 		case "cli":
@@ -115,62 +189,3 @@ func (c *Config) Validate() error {
 	}
 	return nil
 }
-
-// Build turns a spec into a live agent.
-func Build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
-	switch s.Type {
-	case "cli":
-		return &agent.CLI{ID: name, Command: s.Command, Stdin: s.Stdin, Env: s.Env,
-			Timeout: time.Duration(s.TimeoutMinutes) * time.Minute}, nil
-	case "bedrock":
-		client, err := agent.NewBedrockClient(ctx, s.Region, s.Profile)
-		if err != nil {
-			return nil, fmt.Errorf("agent %s: %w", name, err)
-		}
-		return &agent.Bedrock{ID: name, ModelID: s.ModelID, Client: client, MaxTurns: s.MaxTurns,
-			MaxTokens: s.MaxTokens, PriceInMTok: s.PriceInPerMTok, PriceOutMT: s.PriceOutPerMTok,
-			AllowShell: s.AllowShell}, nil
-	}
-	return nil, fmt.Errorf("agent %s: unknown type %q", name, s.Type)
-}
-
-// Sample is written by `relay init`.
-const Sample = `{
-  "agents": {
-    "claude": {
-      "type": "cli",
-      "command": ["claude", "-p", "--permission-mode", "acceptEdits", "{prompt}"],
-      "timeout_minutes": 30
-    },
-    "ergo": {
-      "type": "bedrock",
-      "model_id": "PASTE_ERGO_MODEL_OR_INFERENCE_PROFILE_ID_FROM_BEDROCK_CONSOLE",
-      "region": "us-east-1",
-      "price_in_per_mtok": 1.0,
-      "price_out_per_mtok": 3.0,
-      "max_turns": 60,
-      "allow_shell": true
-    },
-    "codex": {
-      "type": "cli",
-      "command": ["codex", "exec", "--full-auto", "{prompt}"],
-      "timeout_minutes": 30
-    }
-  },
-  "roles": {
-    "planner": "claude",
-    "worker": "ergo",
-    "escalation": "claude",
-    "verifier": "claude"
-  },
-  "gates": [
-    { "name": "build", "run": "go build ./..." },
-    { "name": "test",  "run": "go test ./..." }
-  ],
-  "max_attempts": 3,
-  "escalation_attempts": 1,
-  "parallel": 3,
-  "max_rounds": 2,
-  "budget_usd": 10
-}
-`

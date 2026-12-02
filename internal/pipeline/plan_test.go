@@ -72,12 +72,20 @@ func TestDecodeJSON(t *testing.T) {
 }
 
 func TestFixTasksAreSequential(t *testing.T) {
-	ts := fixTasks(2, Verdict{Issues: []Issue{{Title: "a", Instructions: "x"}, {Title: "b", Instructions: "y"}}}, true, nil)
+	ts := fixTasks(2, Verdict{Issues: []Issue{{Title: "a", Instructions: "x"}, {Title: "b", Instructions: "y"}}}, true, nil, nil)
 	if len(ts) != 2 || ts[1].DependsOn[0] != ts[0].ID || ts[0].ID != "r2-fix1" {
 		t.Fatalf("%+v", ts)
 	}
-	ts = fixTasks(2, Verdict{}, false, nil)
+	ts = fixTasks(2, Verdict{}, false, nil, nil)
 	if len(ts) != 1 || ts[0].Title != "Make the gates pass" {
+		t.Fatalf("%+v", ts)
+	}
+}
+
+func TestFixTasksRequeueUnlanded(t *testing.T) {
+	failed := Outcome{Task: Task{ID: "t1", Title: "add cache", Instructions: "do it", Acceptance: "tests"}, Status: StatusFailed, Error: "gate test failed"}
+	ts := fixTasks(2, Verdict{Pass: true}, true, nil, []Outcome{failed})
+	if len(ts) != 1 || ts[0].Title != "Retry: add cache" || !strings.Contains(ts[0].Instructions, "gate test failed") {
 		t.Fatalf("%+v", ts)
 	}
 }

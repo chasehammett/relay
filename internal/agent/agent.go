@@ -24,12 +24,23 @@ type Result struct {
 	InputTokens  int64
 	OutputTokens int64
 	CostUSD      float64
+	// Agent is filled in by the orchestrator: the agent that actually
+	// answered, which differs from the one asked when a fallback was used.
+	Agent string
 }
 
 // Agent is the adapter interface. Add a new agent by implementing this.
 type Agent interface {
 	Name() string
 	Run(ctx context.Context, req Request) (Result, error)
+}
+
+// Describer is optionally implemented by agents that know their provider
+// and model, so traces can carry the standard gen_ai.provider.name and
+// gen_ai.request.model attributes.
+type Describer interface {
+	Provider() string
+	Model() string
 }
 
 // Func adapts a plain function into an Agent. Used for tests and quick hooks.

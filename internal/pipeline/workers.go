@@ -1,0 +1,190 @@
+// Worker stage: run tasks wave by wave, each in its own worktree, through
+// the retry and escalation ladder, then merge into the integration branch.
+
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/chasehammett/relay/internal/agent"
+	"github.com/chasehammett/relay/internal/gates"
+	"github.com/chasehammett/relay/internal/telemetry"
+	"github.com/chasehammett/relay/internal/workspace"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+)
+
+// execute runs tasks wave by wave. Within a wave, up to Cfg.Parallel workers run at once.
+func (p *Pipeline) execute(ctx context.Context, round int, tasks []Task) ([]Outcome, error) {
+	waves, err := Waves(tasks)
+	if err != nil {
+		return nil, err
+	}
+	status := map[string]string{}
+	var all []Outcome
+	for wi, wave := range waves {
+		p.logf("  wave %d: %d task(s)", wi+1, len(wave))
+		outs := make([]Outcome, len(wave))
+		sem := make(chan struct{}, p.Cfg.Parallel)
+		var wg sync.WaitGroup
+		for i, t := range wave {
+			if blocked := failedDep(t, status); blocked != "" {
+				outs[i] = Outcome{Task: t, Round: round, Status: StatusSkipped, Error: "dependency " + blocked + " did not land"}
+				p.logf("  [%s] skipped: dependency %s did not land", t.ID, blocked)
+				continue
+			}
+			wg.Add(1)
+			go func(i int, t Task) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				outs[i] = p.runTask(ctx, round, t)
+			}(i, t)
+		}
+		wg.Wait()
+		var budgetErr error
+		for _, o := range outs {
+			status[o.Task.ID] = o.Status
+			all = append(all, o)
+			if o.budgetHit {
+				budgetErr = fmt.Errorf("%w during task %s", ErrBudget, o.Task.ID)
+			}
+		}
+		if budgetErr != nil {
+			return all, budgetErr
+		}
+		if err := ctx.Err(); err != nil {
+			return all, err
+		}
+	}
+	return all, nil
+}
+
+func failedDep(t Task, status map[string]string) string {
+	for _, d := range t.DependsOn {
+		if s, ok := status[d]; ok && s != StatusMerged {
+			return d
+		}
+	}
+	return ""
+}
+
+// runTask: worker attempts, then escalation attempts, each checked by the gates
+// in an isolated worktree. A passing attempt is committed and merged. A merge
+// conflict redoes the task once on the new integration tip.
+func (p *Pipeline) runTask(ctx context.Context, round int, t Task) (o Outcome) {
+	ctx, span := telemetry.Tracer().Start(ctx, "relay.task "+t.ID, trace.WithAttributes(
+		telemetry.TaskID.String(t.ID), telemetry.Round.Int(round)))
+	defer func() {
+		span.SetAttributes(telemetry.Status.String(o.Status), telemetry.Attempt.Int(o.Attempts),
+			telemetry.Escalated.Bool(o.Escalated), attribute.Bool("relay.redone", o.Redone))
+		if o.Status == StatusFailed {
+			span.SetStatus(codes.Error, firstLine(o.Error))
+		}
+		span.End()
+	}()
+	o = Outcome{Task: t, Round: round, Status: StatusFailed}
+	schedule := make([]agent.Agent, 0, p.Cfg.MaxAttempts+p.Cfg.EscalationAttempts)
+	for i := 0; i < p.Cfg.MaxAttempts; i++ {
+		schedule = append(schedule, p.Worker)
+	}
+	if p.Escalation != nil {
+		for i := 0; i < p.Cfg.EscalationAttempts; i++ {
+			schedule = append(schedule, p.Escalation)
+		}
+	}
+
+	for redo := 0; redo < 2; redo++ {
+		name := t.ID
+		if redo > 0 {
+			name = fmt.Sprintf("%s-redo%d", t.ID, redo)
+		}
+		dir, branch, err := p.Repo.NewTask(ctx, name)
+		if err != nil {
+			o.Error = err.Error()
+			return o
+		}
+		o.Branch = branch
+		o.Redone = redo > 0
+		result, conflict := p.attempts(ctx, &o, t, dir, branch, schedule)
+		p.Repo.RemoveWorktree(ctx, dir)
+		if !conflict {
+			return result
+		}
+		p.logf("  [%s] merge conflict, redoing on the new integration tip", t.ID)
+	}
+	o.Status = StatusFailed
+	return o
+}
+
+func (p *Pipeline) attempts(ctx context.Context, o *Outcome, t Task, dir, branch string, schedule []agent.Agent) (Outcome, bool) {
+	feedback := ""
+	for i, a := range schedule {
+		if ctx.Err() != nil {
+			o.Error = ctx.Err().Error()
+			return *o, false
+		}
+		o.Attempts++
+		o.Agent = a.Name()
+		role := "worker"
+		if i >= p.Cfg.MaxAttempts {
+			role = "escalation"
+		}
+		p.logf("  [%s] attempt %d with %s (%s)", t.ID, o.Attempts, a.Name(), role)
+		res, err := p.call(ctx, a, role, t.ID, o.Attempts, workerPrompt(p.goal, t, feedback, i+1), dir)
+		if err == nil && res.Agent != "" {
+			o.Agent = res.Agent // a fallback may have answered
+		}
+		if err != nil {
+			if errors.Is(err, ErrBudget) {
+				o.Error = err.Error()
+				o.budgetHit = true
+				return *o, false
+			}
+			feedback = "The agent itself errored: " + agent.Tail(err.Error(), 3000)
+			p.logf("  [%s] agent error: %s", t.ID, firstLine(err.Error()))
+			continue
+		}
+		gres, ok := gates.Run(ctx, dir, p.Cfg.Gates)
+		if !ok {
+			feedback = gates.Report(gres)
+			p.logf("  [%s] gates failed (%s)", t.ID, gres[len(gres)-1].Name)
+			continue
+		}
+		msg := fmt.Sprintf("%s\n\nAgent: %s completed relay task %s (run %s, attempt %d)", t.Title, o.Agent, t.ID, p.Repo.RunID, o.Attempts)
+		committed, err := workspace.Commit(ctx, dir, msg)
+		if err != nil {
+			o.Error = err.Error()
+			return *o, false
+		}
+		if !committed {
+			// An agent that reports success but changes nothing is a silent
+			// failure, the most dangerous kind: treat it as a failed attempt.
+			feedback = "Your attempt finished without changing any files. The task requires a code change; make it."
+			p.logf("  [%s] attempt changed nothing; treating as a failure", t.ID)
+			continue
+		}
+		if err := p.Repo.Merge(ctx, branch, "Merge relay task "+t.ID+": "+t.Title); err != nil {
+			if errors.Is(err, workspace.ErrConflict) {
+				return *o, true
+			}
+			o.Error = err.Error()
+			return *o, false
+		}
+		o.Status = StatusMerged
+		o.Error = ""
+		o.Escalated = role == "escalation"
+		p.logf("  [%s] merged", t.ID)
+		return *o, false
+	}
+	o.Status = StatusFailed
+	if feedback != "" {
+		o.Error = "all attempts failed; last failure:\n" + agent.Tail(feedback, 2000)
+	}
+	p.logf("  [%s] failed after %d attempt(s)", t.ID, o.Attempts)
+	return *o, false
+}

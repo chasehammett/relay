@@ -1,8 +1,8 @@
 {
   "agents": {
-    "planner":  { "type": "cli", "command": ["./examples/script-agents/planner.sh", "{prompt}"] },
-    "worker":   { "type": "cli", "command": ["./examples/script-agents/worker.sh", "{prompt}"] },
-    "verifier": { "type": "cli", "command": ["./examples/script-agents/verifier.sh", "{prompt}"] }
+    "planner":  { "type": "cli", "command": ["./planner.sh", "{prompt}"] },
+    "worker":   { "type": "cli", "command": ["./worker.sh", "{prompt}"] },
+    "verifier": { "type": "cli", "command": ["./verifier.sh", "{prompt}"] }
   },
   "roles": { "planner": "planner", "worker": "worker", "verifier": "verifier" },
   "gates": [ { "name": "check", "run": "test ! -f hello.sh || [ \"$(sh hello.sh)\" = hello ]" } ]

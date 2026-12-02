@@ -11,6 +11,9 @@ import (
 
 	"github.com/chasehammett/relay/internal/agent"
 	"github.com/chasehammett/relay/internal/config"
+	"github.com/chasehammett/relay/internal/telemetry"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type Result struct {
@@ -27,11 +30,17 @@ func Run(ctx context.Context, dir string, gs []config.Gate) ([]Result, bool) {
 		if timeout <= 0 {
 			timeout = 15 * time.Minute
 		}
-		cctx, cancel := context.WithTimeout(ctx, timeout)
+		gctx, span := telemetry.Tracer().Start(ctx, "relay.gate "+g.Name, trace.WithAttributes(telemetry.GateName.String(g.Name)))
+		cctx, cancel := context.WithTimeout(gctx, timeout)
 		cmd := exec.CommandContext(cctx, "sh", "-c", g.Run)
 		cmd.Dir = dir
 		b, err := cmd.CombinedOutput()
 		cancel()
+		span.SetAttributes(telemetry.GatePass.Bool(err == nil))
+		if err != nil {
+			span.SetStatus(codes.Error, "gate failed")
+		}
+		span.End()
 		r := Result{Name: g.Name, Passed: err == nil, Output: agent.Tail(string(b), 8000)}
 		if err != nil {
 			r.Output += "\n" + err.Error()

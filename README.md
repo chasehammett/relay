@@ -1,69 +1,83 @@
 # relay
 
-A planner, worker and verifier pipeline for AI coding agents. Use any mix of agents. Correctness is decided by your tests.
+**Multi-agent orchestration for coding agents, measured against hidden tests.**
 
-A strong model plans the work and reviews it. A cheap model does the bulk of the implementation in parallel, isolated git worktrees. Your own build and test commands decide what passes. Failures are retried with the error output, then escalated to a stronger agent. Everything lands on one branch for you to review, and your checkout is never touched.
+relay runs a planner, parallel workers and a verifier over any mix of coding agents (Claude Code, Codex, OpenCode, Amazon Ergo on Bedrock, anything with a CLI). It survives agents that fail, and it proves whether the orchestration actually works by grading it on real commits whose tests the agents never see.
 
 ```
-goal ─► Planner ─► tasks + deps ─► Workers (parallel worktrees)
-                                    │  gates fail → retry with output
-                                    │  still failing → escalate
-                                    ▼
-                        merged on relay/<run>/integration
-                                    │
-                         gates + Verifier ─► pass, or fix tasks → next round
+goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git worktrees
+                                              │ gates fail → retry with the error
+                                              │ still failing → escalate to a stronger agent
+                                              │ agent down → retry, fallback, circuit breaker
+                                              ▼
+                                  merged on relay/<run>/integration
+                                              │
+                               gates + Verifier ─► pass, or fix tasks → next round
 ```
 
-## Why
+## Three things it does
 
-Cheap coding models such as Amazon Ergo ($1/$3 per million tokens) are good enough for well-scoped tasks but weaker on first attempts and long tasks. Frontier models plan and review better but cost far more. relay puts each model where it is strong, uses deterministic gates as the referee, and keeps a per-call cost ledger, so you can measure the trade-off on your own code instead of guessing.
+**1. Orchestrate.** A strong model plans and reviews; a cheap model does most of the implementation; your build and test commands decide what passes. Tasks run in dependency waves, each in its own git worktree, and merge into one integration branch. Your checkout is never touched.
 
-## Features
+**2. Measure.** `relay mine` turns a repository's git history into tasks with hidden tests, using SWE-bench's construction and grading rules. `relay eval` runs relay, each feature switched off (ablations), single-agent baselines, and chaos scenarios on the same tasks, then reports resolve rates with confidence intervals, cost per resolved task, paired significance tests, and how often relay's own verdict was wrong.
 
-- **Agent-agnostic.** One interface, two adapters. **CLI** wraps any headless agent: Claude Code, Codex, OpenCode, Aider. **Bedrock** runs any Converse model (Ergo, Claude, Nova, Kimi) with a built-in, path-confined tool loop.
-- **Gates decide, models advise.** A task passes only when your commands (`go test ./...`, `npm test`, lint) exit 0.
-- **Isolation.** One git worktree per task, merged `--no-ff` into an integration branch. A dirty tree is refused, and `.relay/` stays out of `git status`.
-- **Dependency-aware parallelism.** Tasks run in topological waves, and each wave sees all earlier work.
-- **Retry ladder.** The worker gets N attempts with failure feedback, then the escalation agent takes over.
-- **Conflict handling.** A conflicting parallel task is redone once on the new tip instead of being hand-resolved by a model.
-- **Verification rounds.** Verifier findings become sequential fix tasks, bounded by `max_rounds`.
-- **Cost ledger and budget.** JSONL record of every call, a per-agent summary, and a hard `budget_usd` stop.
-- **Clean commits.** Your git identity is the author, plus one `Agent:` line saying which agent did the task.
+**3. Survive failures.** Every agent call has retries with exponential backoff and jitter, a configured fallback agent, and a per-agent circuit breaker. Chaos scenarios break each role on purpose and check the one invariant that matters: **a failure never turns into a reported success.**
 
-## Try it in 10 seconds (no API keys)
+## See it work in a minute, no API keys
 
 ```sh
-./examples/script-agents/demo.sh
+./examples/script-agents/demo.sh   # one relay run: plan, retry after a failed gate, merge, verify
+./examples/eval-demo/demo.sh       # mine tasks, then grade relay and five chaos scenarios
 ```
 
-Shell scripts stand in for the agents. The worker's first attempt is deliberately wrong, so you can watch the gate reject it and the retry land:
+The eval demo builds a small Go repository with real history, mines three tasks from it, and grades everything on the hidden tests:
 
 ```
-[hello] attempt 1 with worker (worker)
-[hello] gates failed (check)
-[hello] attempt 2 with worker (worker)
-[hello] merged
-...
-run 20261202-090522-dadab7: passed=true gates=true rounds=1
-tasks:
-  r1 hello        merged     attempts=2 agent=worker
-  r1 test         merged     attempts=1 agent=worker
-review:  git diff ef1c4b39ab5b..relay/20261202-090522-dadab7/integration
-merge:   git merge relay/20261202-090522-dadab7/integration
+## Harness checks
+- oracle-gold: 3/3 resolved (must be 100%) PASS
+- oracle-delete-tests: 0/3 resolved (must be 0%) PASS
+- oracle-empty: 0/3 resolved (must be 0%) PASS
+
+## Resilience (chaos scenarios)
+| scenario      | resolved | unbroken baseline | retries | fallbacks | breaker trips | aborted | false accepts |
+| planner-blip  | 3/3      | 3/3               | 3       | 0         | 0             | 0       | 0             |
+| verifier-down | 3/3      | 3/3               | 3       | 3         | 0             | 0       | 0             |
+| worker-down   | 3/3      | 3/3               | 3       | 3         | 0             | 0       | 0             |
+| worker-flaky  | 3/3      | 3/3               | 3       | 0         | 0             | 0       | 0             |
+| worker-noop   | 3/3      | 3/3               | 0       | 0         | 0             | 0       | 0             |
+
+Invariant PASS: no injected fault produced a reported success that the hidden tests reject.
 ```
 
-## Use it for real
+Each fault is recovered by a different mechanism: the planner blip and flaky worker by retries, the dead worker and dead verifier by fallbacks, and the silent no-op worker by escalation. The demo uses scripted agents, so these numbers show that the machinery works. They are not a claim about any model. Point `relay eval` at real agents for that.
+
+## Use it
 
 ```sh
 go install github.com/chasehammett/relay/cmd/relay@latest
 cd your-repo
-relay init                 # writes relay.json
-# set the Ergo model_id from the Bedrock console, adjust gates for your stack
-relay plan "add rate limiting to the /login handler"    # see the plan only
-relay run  "add rate limiting to the /login handler"
+relay init                                   # writes relay.json; set the Ergo model_id
+relay plan "add rate limiting to /login"     # see the plan only
+relay run  "add rate limiting to /login"     # plan, implement, verify
+git diff main..relay/<run-id>/integration    # review, then merge yourself
 ```
 
-The default `relay.json` uses Claude Code to plan, verify and handle escalations, and Ergo on Bedrock as the worker:
+Measure it on your own code. Use commits from after your models' training cutoff, because older public commits may have been memorised:
+
+```sh
+relay mine   -repo . -since 2026-06-01 -out tasks.jsonl
+relay eval   -tasks tasks.jsonl -ablate relay.json -chaos relay.json -out results.jsonl
+relay report -results results.jsonl -out report.md
+relay export -results results.jsonl -solver relay      # SWE-bench predictions for independent grading
+```
+
+Describe it to other agent tooling:
+
+```sh
+relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Specification flow
+```
+
+## Configuration
 
 ```json
 {
@@ -74,43 +88,44 @@ The default `relay.json` uses Claude Code to plan, verify and handle escalations
   },
   "roles": { "planner": "claude", "worker": "ergo", "escalation": "claude", "verifier": "claude" },
   "gates": [ { "name": "build", "run": "go build ./..." }, { "name": "test", "run": "go test ./..." } ],
-  "max_attempts": 3, "escalation_attempts": 1, "parallel": 3, "max_rounds": 2, "budget_usd": 10
+  "max_attempts": 3, "escalation_attempts": 1, "parallel": 3, "max_rounds": 2, "budget_usd": 10,
+  "resilience": { "call_retries": 2, "backoff_seconds": 2, "breaker_threshold": 3,
+                  "fallbacks": { "ergo": "claude" } }
 }
 ```
 
-To swap an agent, change `roles`. To add one, add an entry under `agents`. `{prompt}` must be its own argv element; it is passed as a single argument and never through a shell. Set `"stdin": true` for agents that read the prompt from stdin.
+- `{prompt}` must be its own argument. It is never passed through a shell.
+- Commands starting with `./` resolve against the config file's directory.
+- Bedrock uses the standard AWS credential chain.
+- Full reference: [docs/DESIGN.md](docs/DESIGN.md#configuration-reference).
 
-Bedrock uses the standard AWS credential chain (`AWS_PROFILE`, SSO, env vars), and you can also set `profile` per agent. Each run writes `report.json` and `ledger.jsonl` under `.relay/runs/<run-id>/`.
+## Standards it follows
 
-## Configuration reference
-
-| key | default | meaning |
-|---|---|---|
-| `agents.<name>.type` | | `cli` or `bedrock` |
-| `command`, `stdin`, `env`, `timeout_minutes` | | CLI agent settings |
-| `model_id`, `region`, `profile`, `max_turns`, `max_tokens`, `allow_shell`, `price_*_per_mtok` | | Bedrock agent settings |
-| `roles.planner/worker/verifier` | required | which agent fills each role |
-| `roles.escalation` | none | stronger agent after the worker gives up |
-| `gates[]` | none | `{name, run, timeout_minutes}` shell commands; all must exit 0 |
-| `max_attempts` | 3 | worker attempts per task |
-| `escalation_attempts` | 1 if escalation set | escalation attempts per task |
-| `parallel` | 3 | concurrent workers per wave |
-| `max_rounds` | 2 | verify → fix cycles |
-| `budget_usd` | none | stop when metered spend reaches this |
+| standard | where |
+|---|---|
+| [OpenTelemetry GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai) | every run emits `invoke_workflow` / `plan` / `invoke_agent` spans to `.relay/runs/<id>/trace.jsonl`, and to any OTLP backend when `OTEL_EXPORTER_OTLP_ENDPOINT` is set |
+| [Oracle Open Agent Specification](https://blogs.oracle.com/ai-and-datascience/post/introducing-open-agent-specification) | `relay spec` exports the pipeline as an Agent Spec Flow; CI checks that Oracle's `pyagentspec` SDK loads it |
+| [SWE-bench](https://www.swebench.com) task and prediction formats | `relay mine` writes SWE-bench-shaped instances; `relay export` writes predictions the official harness can grade |
 
 ## Project layout
 
 ```
-cmd/relay/            CLI entry point and binary end-to-end test
-internal/agent/       Agent interface, CLI adapter, Bedrock tool-loop adapter
-internal/config/      relay.json schema and validation
-internal/workspace/   git worktrees, commits, merges
-internal/gates/       build/test/lint runner
-internal/pipeline/    planner, wave scheduler, retry ladder, verifier rounds
-internal/ledger/      per-call cost and outcome ledger
-docs/DESIGN.md        decisions, alternatives, trade-offs
-examples/             keyless demo with script agents
+cmd/relay/              CLI: one file per command (run, mine, eval, spec, ...)
+internal/pipeline/      the orchestrator: planner, workers, verifier, resilience, tracing
+internal/agent/         Agent interface; CLI adapter; Bedrock adapter with a sandboxed tool loop
+internal/bench/         evaluation harness: mining, grading, solvers, chaos, statistics, report
+internal/workspace/     git worktrees and the integration branch
+internal/gates/         build/test/lint runner
+internal/config/        relay.json schema, validation, agent construction
+internal/telemetry/     OpenTelemetry setup and attribute names
+internal/agentspec/     Oracle Agent Spec export
+internal/ledger/        per-call cost and outcome ledger
+docs/                   DESIGN.md, EVALUATION.md, RESILIENCE.md
+examples/               keyless demos
+scripts/                validate_agentspec.py (runs Oracle's SDK against the export)
 ```
+
+`internal/pipeline/doc.go` and `internal/bench/doc.go` map each file to its stage.
 
 ## Testing
 
@@ -118,11 +133,18 @@ examples/             keyless demo with script agents
 make check     # gofmt, go vet, go test -race -cover
 ```
 
-Pipeline tests run against real git repositories, with fake agents covering retries, escalation, dependency ordering, forced merge conflicts, verifier-driven rounds, budget stops, and malformed model output. A binary end-to-end test builds `relay` and drives it with script agents. The Bedrock tool loop is tested against a scripted model, including path-escape attempts. See [docs/DESIGN.md](docs/DESIGN.md#testing-strategy).
+There are 67 tests, all run under the race detector. Coverage is 62–98% per package, and most packages are above 80%. The CLI is tested end to end by building the binary and running it.
+- **Pipeline tests:** run on real git repositories with scripted agents.
+- **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
+- **Chaos tests:** take down each role on purpose.
 
-## Limitations
+The evaluation work caught two real bugs, both now fixed and covered by regression tests. Relay used to report success when a planned task never landed. It also used to accept an agent that "succeeded" without changing anything. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
 
-See [docs/DESIGN.md](docs/DESIGN.md#known-limitations-and-next-steps). The short version: gates run in full on every attempt, interrupted runs can't be resumed yet, and CLI agent cost isn't metered.
+## Docs
+
+- [DESIGN.md](docs/DESIGN.md): architecture and the reasoning behind each decision
+- [EVALUATION.md](docs/EVALUATION.md): how tasks are mined and graded, and how to read the report
+- [RESILIENCE.md](docs/RESILIENCE.md): failure handling, chaos scenarios and the safety invariant
 
 ## License
 

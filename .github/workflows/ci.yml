@@ -10,7 +10,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: git identity for test repos
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Oracle Agent Spec SDK (independent check of relay spec)
+        run: pip install pyagentspec
+      - name: git identity for test repositories
         run: |
           git config --global user.name ci
           git config --global user.email ci@example.com
@@ -18,7 +23,14 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
         run: go vet ./...
-      - name: test
+      - name: test (race detector)
         run: go test -race -cover ./...
-      - name: demo
+      - name: Agent Spec export loads in Oracle's SDK
+        run: |
+          go build -o bin/relay ./cmd/relay
+          (cd /tmp && "$GITHUB_WORKSPACE/bin/relay" init)
+          bin/relay spec -c /tmp/relay.json | python scripts/validate_agentspec.py
+      - name: demo - one relay run
         run: ./examples/script-agents/demo.sh
+      - name: demo - mine, eval, chaos
+        run: ./examples/eval-demo/demo.sh | tee /tmp/report.md && grep -q "Invariant PASS" /tmp/report.md && grep -q "oracle-gold: 3/3 resolved (must be 100%) PASS" /tmp/report.md

@@ -100,6 +100,13 @@ esac
 	if wt := git("worktree", "list"); strings.Count(wt, "\n") != 0 {
 		t.Fatalf("worktrees left behind:\n%s", wt)
 	}
+	traces, _ := filepath.Glob(filepath.Join(repo, ".relay", "runs", "*", "trace.jsonl"))
+	if len(traces) != 1 {
+		t.Fatalf("trace files: %v", traces)
+	}
+	if b, _ := os.ReadFile(traces[0]); !strings.Contains(string(b), "invoke_workflow relay") {
+		t.Fatal("trace file has no workflow span")
+	}
 	runs, _ := filepath.Glob(filepath.Join(repo, ".relay", "runs", "*", "report.json"))
 	ledgers, _ := filepath.Glob(filepath.Join(repo, ".relay", "runs", "*", "ledger.jsonl"))
 	if len(runs) != 1 || len(ledgers) != 1 {
