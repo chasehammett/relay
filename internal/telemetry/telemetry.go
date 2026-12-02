@@ -80,7 +80,7 @@ func Tracer() trace.Tracer { return otel.Tracer(InstrumentationName) }
 // JSON lines and, when OTEL_EXPORTER_OTLP_ENDPOINT is set, also exports over
 // OTLP/HTTP. The returned function flushes and must be called before exit.
 func Setup(ctx context.Context, traceFile string) (func(context.Context) error, error) {
-	f, err := os.Create(traceFile)
+	f, err := os.OpenFile(traceFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) // a resumed run appends
 	if err != nil {
 		return nil, err
 	}

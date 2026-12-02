@@ -22,6 +22,7 @@ type AgentSpec struct {
 	Stdin          bool     `json:"stdin,omitempty"`
 	Env            []string `json:"env,omitempty"`
 	TimeoutMinutes int      `json:"timeout_minutes,omitempty"`
+	Output         string   `json:"output,omitempty"` // "text" (default) or "claude-json"
 
 	// bedrock
 	ModelID         string  `json:"model_id,omitempty"`
@@ -49,7 +50,15 @@ type Gate struct {
 	Name           string `json:"name"`
 	Run            string `json:"run"`
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty"`
+	// Scope "changed" runs the gate only on what a task touched: {packages}
+	// in Run becomes the changed Go packages and {files} the changed files.
+	// On the merged result the gate always runs in full ({packages} = ./...,
+	// {files} = .). Default "all": run as written every time.
+	Scope string `json:"scope,omitempty"`
 }
+
+// ScopeChanged limits a gate to what a task changed.
+const ScopeChanged = "changed"
 
 type Roles struct {
 	Planner    string `json:"planner"`

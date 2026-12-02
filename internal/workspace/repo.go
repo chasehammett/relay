@@ -94,6 +94,28 @@ func exclude(root, pattern string) error {
 	return f.Close()
 }
 
+// Reopen attaches to an existing run's integration branch, for resuming.
+// The base commit is read from the run's record, since HEAD may have moved.
+func Reopen(ctx context.Context, dir, runID, base string) (*Repo, error) {
+	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, fmt.Errorf("not a git repository: %w", err)
+	}
+	r := &Repo{Root: root, RunID: runID, Base: base,
+		Integration: "relay/" + runID + "/integration",
+		worktrees:   filepath.Join(root, ".relay", "runs", runID, "wt")}
+	r.IntegDir = filepath.Join(r.worktrees, "integration")
+	if _, err := git(ctx, root, "rev-parse", "--verify", r.Integration); err != nil {
+		return nil, fmt.Errorf("run %s has no integration branch; nothing landed, so start a new run: %w", runID, err)
+	}
+	_ = os.RemoveAll(r.worktrees)              // worktrees an interrupted run left behind...
+	_, _ = git(ctx, root, "worktree", "prune") // ...and git's record of them
+	if _, err := git(ctx, root, "worktree", "add", r.IntegDir, r.Integration); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
 // RunDir is where logs and the ledger for this run live.
 func (r *Repo) RunDir() string { return filepath.Join(r.Root, ".relay", "runs", r.RunID) }
 
@@ -113,6 +135,9 @@ func (r *Repo) NewTask(ctx context.Context, name string) (dir, branch string, er
 	}
 	branch = "relay/" + r.RunID + "/" + name
 	dir = filepath.Join(r.worktrees, name)
+	// A resumed run may find this task's branch from an interrupted attempt.
+	// Nothing on it was merged (landed tasks are not rerun), so start fresh.
+	_, _ = git(ctx, r.Root, "branch", "-D", branch)
 	if _, err := git(ctx, r.Root, "worktree", "add", "-b", branch, dir, tip); err != nil {
 		return "", "", err
 	}
@@ -176,4 +201,35 @@ func (r *Repo) Close(ctx context.Context) {
 	if tip == r.Base {
 		_, _ = git(ctx, r.Root, "branch", "-D", r.Integration)
 	}
+}
+
+// Changed lists files in dir that differ from HEAD, including new files, as
+// paths relative to the checkout. Used to scope gates to a task's changes.
+func Changed(ctx context.Context, dir string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain", "--untracked-files=all", "-z")
+	cmd.Dir = dir
+	raw, err := cmd.Output() // raw: the first entry may start with a space
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	return parsePorcelainZ(string(raw)), nil
+}
+
+// parsePorcelainZ reads `git status --porcelain -z`: entries are "XY path",
+// NUL-separated; a rename or copy is followed by an extra entry holding the
+// original path, which is skipped.
+func parsePorcelainZ(out string) []string {
+	var files []string
+	entries := strings.Split(out, "\x00")
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
+		if len(e) < 4 {
+			continue
+		}
+		files = append(files, e[3:])
+		if e[0] == 'R' || e[0] == 'C' {
+			i++ // the next entry is the source path
+		}
+	}
+	return files
 }

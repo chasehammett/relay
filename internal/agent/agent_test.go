@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -177,5 +179,70 @@ func TestBedrockMaxTurns(t *testing.T) {
 	}
 	if len(fc.calls) != 3 {
 		t.Fatalf("calls = %d", len(fc.calls))
+	}
+}
+
+func TestCLIClaudeJSONOutput(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-claude")
+	body := `#!/bin/sh
+cat <<'JSON'
+{"type":"result","subtype":"success","is_error":false,"result":"edited 2 files","total_cost_usd":0.0514,
+ "usage":{"input_tokens":2,"cache_creation_input_tokens":10924,"cache_read_input_tokens":35012,"output_tokens":97}}
+JSON
+`
+	os.WriteFile(script, []byte(body), 0o755)
+	c := &CLI{ID: "claude", Command: []string{script, PromptPlaceholder}, Output: OutputClaudeJSON}
+	res, err := c.Run(context.Background(), Request{Prompt: "x", Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != "edited 2 files" || res.CostUSD != 0.0514 || res.InputTokens != 2+10924+35012 || res.OutputTokens != 97 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestParseClaudeJSONErrors(t *testing.T) {
+	if _, err := parseClaudeJSON([]byte("plain text answer")); err == nil || !strings.Contains(err.Error(), "--output-format json") {
+		t.Errorf("text output should explain the missing flag: %v", err)
+	}
+	if _, err := parseClaudeJSON([]byte(`{"result":"x"}`)); err == nil {
+		t.Error("JSON without a cost field should be rejected")
+	}
+	res, err := parseClaudeJSON([]byte(`{"is_error":true,"subtype":"error_max_turns","result":"ran out of turns","total_cost_usd":0.2}`))
+	if err == nil || !strings.Contains(err.Error(), "error_max_turns") || res.CostUSD != 0.2 {
+		t.Errorf("an error result must fail but keep its cost: %+v %v", res, err)
+	}
+}
+
+// Cancelling a CLI agent must kill its children too and return promptly,
+// even when a child holds the output pipe open.
+func TestCLICancelKillsChildren(t *testing.T) {
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	c := &CLI{ID: "slow", Command: []string{"sh", "-c", "sleep 30 & echo $! > " + pidFile + "; wait"}}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for i := 0; i < 100; i++ {
+			if _, err := os.Stat(pidFile); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+	}()
+	start := time.Now()
+	_, err := c.Run(ctx, Request{Dir: dir})
+	if err == nil {
+		t.Fatal("want an error after cancellation")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("cancellation took %v", d)
+	}
+	b, _ := os.ReadFile(pidFile)
+	pid := strings.TrimSpace(string(b))
+	time.Sleep(100 * time.Millisecond)
+	if out, _ := exec.Command("ps", "-o", "stat=", "-p", pid).Output(); len(strings.TrimSpace(string(out))) > 0 && !strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
+		t.Fatalf("child %s still running after cancel (state %q)", pid, out)
 	}
 }

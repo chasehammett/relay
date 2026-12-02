@@ -7,7 +7,8 @@ const Sample = `{
   "agents": {
     "claude": {
       "type": "cli",
-      "command": ["claude", "-p", "--permission-mode", "acceptEdits", "{prompt}"],
+      "command": ["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "json", "{prompt}"],
+      "output": "claude-json",
       "timeout_minutes": 30
     },
     "ergo": {
@@ -18,11 +19,6 @@ const Sample = `{
       "price_out_per_mtok": 3.0,
       "max_turns": 60,
       "allow_shell": true
-    },
-    "codex": {
-      "type": "cli",
-      "command": ["codex", "exec", "--full-auto", "{prompt}"],
-      "timeout_minutes": 30
     }
   },
   "roles": {

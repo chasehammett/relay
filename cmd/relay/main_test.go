@@ -1,9 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -134,5 +140,172 @@ func writeExec(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A real Ctrl-C mid-run: relay stops, says how to resume, and `relay resume`
+// finishes without redoing the task that had already landed.
+func TestCtrlCThenResume(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	mark := filepath.Join(tmp, "interrupt-once")
+	calls := filepath.Join(tmp, "calls")
+	os.WriteFile(mark, nil, 0o644)
+	writeExec(t, filepath.Join(tmp, "planner.sh"), `#!/bin/sh
+echo '{"summary":"two","tasks":[{"id":"a","title":"a","instructions":"x","acceptance":"y"},{"id":"b","title":"b","instructions":"x","acceptance":"y","depends_on":["a"]}]}'
+`)
+	writeExec(t, filepath.Join(tmp, "worker.sh"), `#!/bin/sh
+case "$1" in
+  *"TASK a:"*) echo a >> `+calls+`; echo a > a.txt ;;
+  *"TASK b:"*)
+    if [ -f `+mark+` ]; then rm `+mark+`; kill -INT $PPID; sleep 5; exit 1; fi
+    echo b > b.txt ;;
+esac
+`)
+	writeExec(t, filepath.Join(tmp, "verifier.sh"), `#!/bin/sh
+echo '{"pass":true,"summary":"ok","issues":[]}'
+`)
+	cfg := filepath.Join(tmp, "relay.json")
+	os.WriteFile(cfg, []byte(`{"agents":{
+		"p":{"type":"cli","command":["./planner.sh","{prompt}"]},
+		"w":{"type":"cli","command":["./worker.sh","{prompt}"]},
+		"v":{"type":"cli","command":["./verifier.sh","{prompt}"]}},
+		"roles":{"planner":"p","worker":"w","verifier":"v"}}`), 0o644)
+
+	repo := filepath.Join(tmp, "repo")
+	os.MkdirAll(repo, 0o755)
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"config", "user.name", "Dev"},
+		{"config", "user.email", "dev@example.com"}, {"commit", "-q", "--allow-empty", "-m", "init"}} {
+		c := exec.Command("git", args...)
+		c.Dir = repo
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+
+	out, err := exec.Command(bin, "run", "-c", cfg, "-C", repo, "two files").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "relay resume ") {
+		t.Fatalf("want an interrupted run that suggests resume, got %v\n%s", err, out)
+	}
+	id := regexp.MustCompile(`relay resume (\S+)`).FindStringSubmatch(string(out))[1]
+
+	out, err = exec.Command(bin, "resume", "-c", cfg, "-C", repo, id).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "passed=true") {
+		t.Fatalf("resume: %v\n%s", err, out)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "a\n" {
+		t.Fatalf("task a ran %q times; it had already landed", b)
+	}
+	show := exec.Command("git", "show", "relay/"+id+"/integration:b.txt")
+	show.Dir = repo
+	if b, err := show.Output(); err != nil || string(b) != "b\n" {
+		t.Fatalf("b.txt on integration: %q %v", b, err)
+	}
+	out, err = exec.Command(bin, "resume", "-c", cfg, "-C", repo, id).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "already passed") {
+		t.Fatalf("resuming a passed run should refuse: %s", out)
+	}
+}
+
+// relay pr pushes the integration branch and opens a pull request. The remote
+// looks like GitHub; pushes are redirected to a local bare repository and the
+// API is a fake server.
+func TestPRCommand(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	repo, bare := filepath.Join(tmp, "repo"), filepath.Join(tmp, "remote.git")
+	gitIn := func(dir string, args ...string) string {
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	os.MkdirAll(repo, 0o755)
+	gitIn(tmp, "init", "-q", "--bare", bare)
+	gitIn(repo, "init", "-q", "-b", "main")
+	gitIn(repo, "config", "user.name", "Dev")
+	gitIn(repo, "config", "user.email", "dev@example.com")
+	gitIn(repo, "commit", "-q", "--allow-empty", "-m", "init")
+	gitIn(repo, "remote", "add", "origin", "https://github.com/acme/widgets.git")
+	gitIn(repo, "config", "url."+bare+".pushInsteadOf", "https://github.com/acme/widgets.git")
+
+	writeExec(t, filepath.Join(tmp, "p.sh"), "#!/bin/sh\necho '{\"summary\":\"s\",\"tasks\":[{\"id\":\"t1\",\"title\":\"add a.txt\",\"instructions\":\"x\",\"acceptance\":\"y\"}]}'\n")
+	writeExec(t, filepath.Join(tmp, "w.sh"), "#!/bin/sh\necho a > a.txt\n")
+	writeExec(t, filepath.Join(tmp, "v.sh"), "#!/bin/sh\necho '{\"pass\":true,\"summary\":\"done\",\"issues\":[]}'\n")
+	cfg := filepath.Join(tmp, "relay.json")
+	os.WriteFile(cfg, []byte(`{"agents":{"p":{"type":"cli","command":["./p.sh","{prompt}"]},"w":{"type":"cli","command":["./w.sh","{prompt}"]},"v":{"type":"cli","command":["./v.sh","{prompt}"]}},"roles":{"planner":"p","worker":"w","verifier":"v"}}`), 0o644)
+	out, err := exec.Command(bin, "run", "-c", cfg, "-C", repo, "add a.txt").CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	id := regexp.MustCompile(`run (\d{8}-\d{6}-[0-9a-f]+):`).FindStringSubmatch(string(out))[1]
+
+	var pr map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/acme/widgets":
+			io.WriteString(w, `{"default_branch":"main"}`)
+		case "POST /repos/acme/widgets/pulls":
+			json.NewDecoder(r.Body).Decode(&pr)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"html_url":"https://github.com/acme/widgets/pull/1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	cmd := exec.Command(bin, "pr", "-C", repo, id)
+	cmd.Env = append(os.Environ(), "GITHUB_API_URL="+srv.URL, "GITHUB_TOKEN=test")
+	out, err = cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "https://github.com/acme/widgets/pull/1" {
+		t.Fatalf("pr: %v\n%s", err, out)
+	}
+	if pr["head"] != "relay/"+id || pr["base"] != "main" || pr["draft"] != false || pr["title"] != "add a.txt" {
+		t.Fatalf("pull request %v", pr)
+	}
+	if got := gitIn(tmp, "--git-dir", bare, "show", "relay/"+id+":a.txt"); got != "a" {
+		t.Fatalf("pushed branch content %q", got)
+	}
+}
+
+// relay tune reads eval results and writes a tuned config that loads.
+func TestTuneCommand(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	var lines []string
+	for i := 0; i < 30; i++ {
+		lines = append(lines,
+			fmt.Sprintf(`{"instance_id":"i%d","solver":"solo-strong","seed":1,"resolved":%v,"cost_usd":0.5}`, i, i < 20),
+			fmt.Sprintf(`{"instance_id":"i%d","solver":"solo-cheap","seed":1,"resolved":%v,"cost_usd":0.01}`, i, i < 18))
+	}
+	results := filepath.Join(tmp, "results.jsonl")
+	os.WriteFile(results, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
+	cfg := filepath.Join(tmp, "relay.json")
+	os.WriteFile(cfg, []byte(`{"agents":{"strong":{"type":"cli","command":["./s.sh","{prompt}"]},"cheap":{"type":"cli","command":["./c.sh","{prompt}"]}},"roles":{"planner":"strong","worker":"strong","verifier":"strong"}}`), 0o644)
+	tuned := filepath.Join(tmp, "tuned.json")
+	out, err := exec.Command(bin, "tune", "-results", results, "-c", cfg, "-o", tuned).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "worker      cheap") || !strings.Contains(string(out), "escalation  strong") {
+		t.Fatalf("tune: %v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(tuned)
+	if !strings.Contains(string(b), `"worker": "cheap"`) || !strings.Contains(string(b), `"./c.sh"`) {
+		t.Fatalf("tuned config:\n%s", b)
+	}
+	// A config the tuner cannot make valid is refused, not written.
+	os.WriteFile(cfg, []byte(`{"agents":{"strong":{"type":"cli","command":["./s.sh","{prompt}"]}},"roles":{"planner":"strong","worker":"strong","verifier":"strong"}}`), 0o644)
+	if out, err := exec.Command(bin, "tune", "-results", results, "-c", cfg, "-o", tuned+"2").CombinedOutput(); err == nil || !strings.Contains(string(out), `"cheap"`) {
+		t.Fatalf("missing agent should fail: %v %s", err, out)
 	}
 }

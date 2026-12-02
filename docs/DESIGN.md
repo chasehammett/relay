@@ -149,13 +149,31 @@ Plain goroutines, a semaphore per wave, a mutex around merges, and a mutex aroun
 
 Commits are authored by the repository's configured git identity, so the developer is the author. One `Agent:` line names the agent that actually did the work, which after a fallback may not be the agent originally asked. There is no shared bot identity and no co-author trailer.
 
+### 16. Checkpoints and resume
+
+After every wave and verification round, the report is written to `report.json` through a temporary file and a rename, so an interruption never leaves half a checkpoint. A task cut off by cancellation is recorded as `interrupted`, not `failed`. `relay resume` reopens the run's integration worktree, keeps landed tasks, and runs the rest in their original waves. A task whose dependency failed stays skipped, and its dependents are skipped too. The ledger and trace are reopened in append mode, so the budget counts what the run already spent. CLI agents run in their own process group, and cancelling kills the whole group, so an agent's children cannot keep the run alive.
+
+### 17. Scoped gates
+
+A gate with `scope: "changed"` sees only the task's own changes: `{packages}` expands to the Go packages containing changed files, `{files}` to the files themselves, and a gate with nothing in scope is skipped. Scoping is for speed on attempts only. The merged result is always gated in full, so a task cannot pass by breaking code it did not touch.
+
+### 18. Tools around the pipeline
+
+- **`relay doctor`** fails fast on what would otherwise fail ten minutes into a run: not a repository, no git identity, a missing CLI, a placeholder Bedrock model ID, missing credentials, an OpenAI-compatible endpoint that rejects the key. Every check takes injected lookups, so it is tested without a network.
+- **`relay view`** reads only what a run already wrote (trace, ledger, report) and renders one static HTML file with no scripts or external assets, so it opens anywhere and can be attached to a PR. Goal text is escaped by `html/template`.
+- **`relay pr`** pushes the integration branch as `relay/<run-id>` and opens a pull request through the REST API. A run that did not pass is opened as a draft. The body is built from the report and carries no tool footer.
+- **`relay mcp`** exposes relay to other agents through the official MCP Go SDK. The repository and config are fixed when the server starts, so a client cannot point relay elsewhere. Runs take minutes, longer than a tool call should block, so `relay_run` starts the run in the background and `relay_status` reads its checkpoint. One run at a time, because a run owns the repository's worktrees.
+- **`relay tune`** turns solo baselines into routing advice (see the README). It never changes a config in place: it writes a new file, and only after that file loads and validates.
+
 ## Bugs the evaluation found
 
-None of these were caught by the original unit tests. The first two were caught by tests written for the evaluation and chaos harness, the third by the routing tests running under the race detector at full load. All are fixed, and all have regression tests.
+None of these were caught by the original unit tests. The first two were caught by tests written for the evaluation and chaos harness, the third by the routing tests running under the race detector at full load, the last two by the interruption tests. All are fixed, and all have regression tests.
 
 1. **Unlanded tasks were ignored.** One task failed every attempt. The untouched code still built, and a lenient verifier approved it, so relay reported success. The fix: every planned task must land before a run can pass. Unlanded tasks are requeued in the next round. (`TestVerifierPassDoesNotHideUnlandedTask`)
 2. **Silent no-ops counted as done.** A worker that returned success without editing anything was recorded as "landed, no changes needed". The fix: a no-change attempt is a failed attempt, so it is retried and escalated, and an empty change can never pass. (`TestSilentNoopWorkerNeverPasses`, chaos scenario `worker-noop`)
 3. **Parallel worktree creation raced.** `git worktree add` and `remove` take lock files in the shared repository. With several workers starting at once, some calls failed at random, the task never started, and it was requeued, sometimes on a different worker. It appeared as an intermittent routing test failure under load. The fix: every operation that changes git metadata goes through one mutex in `workspace.Repo`. These take milliseconds; agents still run in parallel. (`TestConcurrentWorktrees`)
+4. **Interrupted tasks looked failed.** Ctrl-C during a task recorded it as failed, and resume skips failed tasks and their dependents. The fix: a task cancelled before it merged is `interrupted`, and resume runs it again. (`TestResumeAfterInterruption`, `TestCtrlCThenResume`)
+5. **Cancelled agents left children behind.** Killing a CLI agent killed only the agent, not the processes it started, and those still held its output pipe, so shutdown waited about seven seconds. The fix: each CLI agent gets its own process group, cancellation kills the group, and a two-second `WaitDelay` caps the wait. (`TestCLICancelKillsChildren`)
 
 ## Configuration reference
 
@@ -170,7 +188,9 @@ None of these were caught by the original unit tests. The first two were caught 
 | `routing.by_difficulty` | none | `{"hard": "agent"}`; levels are easy, medium, hard |
 | `roles.planner` / `worker` / `verifier` | required | which agent fills each role |
 | `roles.escalation` | none | stronger agent after the worker gives up |
-| `gates[]` | none | `{name, run, timeout_minutes}`; all must exit 0 |
+| `gates[]` | none | `{name, run, timeout_minutes, scope}`; all must exit 0 |
+| `gates[].scope` | full | `changed` runs the gate on the task's changes only (`{packages}`, `{files}`); the merged result is always gated in full |
+| `agents.<name>.output` | text | `claude-json` reads Claude Code's `--output-format json` reply, including its cost and tokens |
 | `max_attempts` | 3 | worker attempts per task |
 | `escalation_attempts` | 1 if escalation is set | escalation attempts per task |
 | `parallel` | 3 | concurrent workers per wave |
@@ -183,8 +203,9 @@ None of these were caught by the original unit tests. The first two were caught 
 
 ## Known limitations
 
-- Gates run in full on every attempt. Per-task gate scoping is the next step.
-- An interrupted run cannot be resumed, but its branches remain. `relay eval` itself does resume.
-- CLI agent cost is unmetered.
+- `{packages}` scoping understands Go. Other languages can use `{files}`, or keep gates at full scope.
+- CLI agents other than Claude Code report no cost, so they count as $0 against `budget_usd`.
+- `relay tune` does not suggest `by_difficulty` routes: solo baselines have no planner difficulty tags. Use `-ablate` for that.
+- The MCP server runs one relay run at a time.
 - The mining test parser understands `go test -json`. Other languages use the whole-suite `exit` parser, which is coarser.
 - The `codex` and `opencode` presets follow those tools' documented headless modes but have not been run in CI. The `claude -p` flags were checked against the installed CLI.

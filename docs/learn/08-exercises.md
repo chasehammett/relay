@@ -167,14 +167,14 @@ All three tasks resolve. A flaky verifier needs only retries (3, one per task) a
 
 Pick whichever you have:
 
-- **Claude Code installed and logged in:** in `examples/script-agents/relay.json`, change the worker's command to `["claude", "-p", "--permission-mode", "acceptEdits", "{prompt}"]` and run `make demo`. The scripted planner still hands out the two tasks, but a real model now does the work. (Swapping only the planner would not work: a real planner invents its own task names, which the scripted worker doesn't recognise.)
+- **Claude Code installed and logged in:** in `examples/script-agents/relay.json`, change the worker to `{"type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "json", "{prompt}"], "output": "claude-json"}` and run `make demo`. The scripted planner still hands out the two tasks, but a real model now does the work. (Swapping only the planner would not work: a real planner invents its own task names, which the scripted worker doesn't recognise.)
 - **Ollama running locally:** copy `examples/configs/local-only.json`, put the names of models you have pulled into `model_id`, and run `relay run` on a small repository of your own.
 
 **Predict:** how many attempts will `hello` take now? What changes in the summary's `agents:` section?
 
 <details><summary>What to look for</summary>
 
-A real model will usually write `hello.sh` correctly the first time, so `hello` takes one attempt instead of two. With an `openai` or `bedrock` agent, token counts and cost are no longer zero, because those adapters read usage from the API. CLI agents such as Claude Code still report $0, since their spend is in their own billing.
+A real model will usually write `hello.sh` correctly the first time, so `hello` takes one attempt instead of two. With an `openai` or `bedrock` agent, token counts and cost are no longer zero, because those adapters read usage from the API. Claude Code reports tokens and cost too, because `"output": "claude-json"` tells relay to read the JSON reply that `--output-format json` produces. Drop those two settings and the same agent reports $0: relay sees only plain text. Then run `relay view <run-id> -open` and find the worker's calls on the timeline.
 
 </details>
 
@@ -183,12 +183,14 @@ A real model will usually write `hello.sh` correctly the first time, so `hello` 
 Relay's own repository has gates that work out of the box. With a real worker configured, try:
 
 ```sh
-relay run -c your-config.json "add a --version flag to the relay CLI that prints the module version"
+relay doctor -c your-config.json
+relay run -c your-config.json "add a -json flag to relay doctor that prints the checks as a JSON array"
 ```
 
 Then review the integration branch the way you'd review a teammate's pull request: `git diff main..relay/<run-id>/integration`. Did it land each task? Did it add a test? Would you merge it?
 
 ## Where to go next
 
+- Press Ctrl-C in the middle of a real run, then `relay resume <run-id>`. Compare the tasks in `report.json` before and after: landed tasks are not redone.
 - Run `make lint` and `make check`, and read [`docs/DESIGN.md`](../DESIGN.md) for the reasoning behind every decision.
 - Mine your own repository with `relay mine -since <date after your models' training cutoff>`, and measure real agents with `relay eval -ablate your-config.json -chaos your-config.json`. See [`docs/EVALUATION.md`](../EVALUATION.md).

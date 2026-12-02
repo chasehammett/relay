@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
+
+	"github.com/chasehammett/relay/internal/agent"
 )
 
 // Validate reports the first problem in the config, or nil.
 func (c *Config) Validate() error {
-	for _, check := range []func() error{c.validateAgents, c.validateRoles, c.validateRouting, c.validateFallbacks} {
+	for _, check := range []func() error{c.validateAgents, c.validateRoles, c.validateRouting, c.validateFallbacks, c.validateGates} {
 		if err := check(); err != nil {
 			return err
 		}
@@ -27,12 +30,27 @@ func (c *Config) validateAgents() error {
 			if len(a.Command) == 0 {
 				return fmt.Errorf("agent %s: cli agents need a command", name)
 			}
+			if a.Output != "" && a.Output != "text" && a.Output != agent.OutputClaudeJSON {
+				return fmt.Errorf("agent %s: output %q is not text or %s", name, a.Output, agent.OutputClaudeJSON)
+			}
 		case "bedrock", "openai":
 			if a.ModelID == "" {
 				return fmt.Errorf("agent %s: %s agents need model_id", name, a.Type)
 			}
 		default:
 			return fmt.Errorf("agent %s: unknown type %q (want cli, bedrock or openai)", name, a.Type)
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateGates() error {
+	for _, g := range c.Gates {
+		if g.Scope != "" && g.Scope != "all" && g.Scope != ScopeChanged {
+			return fmt.Errorf("gate %s: scope %q is not all or changed", g.Name, g.Scope)
+		}
+		if g.Scope == ScopeChanged && !strings.Contains(g.Run, "{packages}") && !strings.Contains(g.Run, "{files}") {
+			return fmt.Errorf("gate %s: scope changed needs {packages} or {files} in run", g.Name)
 		}
 	}
 	return nil

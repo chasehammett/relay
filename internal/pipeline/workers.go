@@ -19,7 +19,7 @@ import (
 )
 
 // execute runs tasks wave by wave. Within a wave, up to Cfg.Parallel workers run at once.
-func (p *Pipeline) execute(ctx context.Context, round int, tasks []Task) ([]Outcome, error) {
+func (p *Pipeline) execute(ctx context.Context, round int, tasks []Task, onWave func([]Outcome)) ([]Outcome, error) {
 	waves, err := Waves(tasks)
 	if err != nil {
 		return nil, err
@@ -47,6 +47,9 @@ func (p *Pipeline) execute(ctx context.Context, round int, tasks []Task) ([]Outc
 			p.nextSlot++ // assigned in plan order, so runs are reproducible
 		}
 		wg.Wait()
+		if onWave != nil {
+			onWave(outs)
+		}
 		var budgetErr error
 		for _, o := range outs {
 			status[o.Task.ID] = o.Status
@@ -81,6 +84,9 @@ func (p *Pipeline) runTask(ctx context.Context, round int, t Task, slot int) (o 
 	ctx, span := telemetry.Tracer().Start(ctx, "relay.task "+t.ID, trace.WithAttributes(
 		telemetry.TaskID.String(t.ID), telemetry.Round.Int(round)))
 	defer func() {
+		if ctx.Err() != nil && o.Status != StatusMerged {
+			o.Status = StatusInterrupted
+		}
 		span.SetAttributes(telemetry.Status.String(o.Status), telemetry.Attempt.Int(o.Attempts),
 			telemetry.Escalated.Bool(o.Escalated), attribute.Bool("relay.redone", o.Redone))
 		if o.Status == StatusFailed {
@@ -180,7 +186,12 @@ func (p *Pipeline) attempt(ctx context.Context, o *Outcome, t Task, dir, branch 
 	if res.Agent != "" {
 		o.Agent = res.Agent // a fallback may have answered
 	}
-	if gres, ok := gates.Run(ctx, dir, p.Cfg.Gates); !ok {
+	changed, err := workspace.Changed(ctx, dir)
+	if err != nil {
+		o.Error = err.Error()
+		return attemptStop, ""
+	}
+	if gres, ok := gates.RunScoped(ctx, dir, p.Cfg.Gates, changed); !ok {
 		p.logf("  [%s] gates failed (%s)", t.ID, gres[len(gres)-1].Name)
 		return attemptRetry, gates.Report(gres)
 	}

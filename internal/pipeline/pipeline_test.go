@@ -185,3 +185,23 @@ func TestHappyPathWithRetryAndDependencies(t *testing.T) {
 		t.Fatalf("ledger total %v", f.p.Ledger.Total())
 	}
 }
+
+// A scoped gate sees only the files its task changed; the merged result gets
+// the full run.
+func TestScopedGatesSeeOnlyTheirTask(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "gate.log")
+	plan := `{"summary":"s","tasks":[
+		{"id":"a","title":"a","instructions":"x","acceptance":"y"},
+		{"id":"b","title":"b","instructions":"x","acceptance":"y","depends_on":["a"]}]}`
+	w := &worker{do: func(task string, _ int, dir string) error { return writeFile(dir, task+".txt", task+"\n") }}
+	cfg := &config.Config{Gates: []config.Gate{{Name: "scoped", Run: "echo {files} >> " + log, Scope: config.ScopeChanged}}}
+	f := setup(t, cfg, static("p", plan), w.agent("w"), nil, static("v", pass))
+	rep, err := f.p.Run(context.Background(), "goal")
+	if err != nil || !rep.Passed {
+		t.Fatalf("passed=%v err=%v", rep.Passed, err)
+	}
+	b, _ := os.ReadFile(log)
+	if got := string(b); got != "a.txt\nb.txt\n.\n" {
+		t.Fatalf("gate invocations:\n%s", got)
+	}
+}

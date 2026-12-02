@@ -5,7 +5,9 @@
 relay runs a planner, parallel workers and a verifier over any mix of coding agents and models:
 - coding CLIs: Claude Code, Codex, OpenCode
 - any model on Amazon Bedrock, including Ergo
-- any OpenAI-compatible API: OpenAI, OpenRouter, Groq, or local Ollama and vLLM It survives agents that fail, and it proves whether the orchestration actually works by grading it on real commits whose tests the agents never see.
+- any OpenAI-compatible API: OpenAI, OpenRouter, Groq, or local Ollama and vLLM
+
+It survives agents that fail, and it proves whether the orchestration actually works by grading it on real commits whose tests the agents never see.
 
 ```
 goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git worktrees
@@ -62,17 +64,39 @@ Invariant PASS: no injected fault produced a reported success that the hidden te
 Each fault is recovered by a different mechanism:
 - the planner blip and the flaky worker by retries
 - the dead worker and the dead verifier by fallbacks
-- the silent no-op worker by handing its retry to another model in the worker pool The demo uses scripted agents, so these numbers show that the machinery works. They are not a claim about any model. Point `relay eval` at real agents for that.
+- the silent no-op worker by handing its retry to another model in the worker pool
+
+The demo uses scripted agents, so these numbers show that the machinery works. They are not a claim about any model. Point `relay eval` at real agents for that.
 
 ## Use it
 
+Install a release binary from [Releases](https://github.com/chasehammett/relay/releases), or build it:
+
 ```sh
 go install github.com/chasehammett/relay/cmd/relay@latest
-cd your-repo
+relay version
+```
+
+Then, in your repository:
+
+```sh
 relay init                                   # writes relay.json; set the Ergo model_id
+relay doctor                                 # checks git, every agent's binary or credentials, gates, budget
 relay plan "add rate limiting to /login"     # see the plan only
 relay run  "add rate limiting to /login"     # plan, implement, verify
-git diff main..relay/<run-id>/integration    # review, then merge yourself
+relay view <run-id> -open                    # HTML timeline: every call, retry, fallback and gate, with cost
+relay pr   <run-id>                          # push the result and open a GitHub pull request
+```
+
+- **Interrupted?** Ctrl-C stops cleanly (agent processes included) and checkpoints the run. `relay resume <run-id>` keeps the tasks that landed and redoes only the rest.
+- **Cost.** Bedrock and OpenAI-compatible agents are metered from token usage. Claude Code is metered too when its agent sets `"output": "claude-json"` (the default from `relay init`). `budget_usd` stops a run that would go over.
+- **Faster gates.** A gate with `"scope": "changed"` runs only on what the task touched: `{packages}` becomes the changed Go packages and `{files}` the changed files. The merged result is always checked with the full gate.
+- **Pull requests.** `relay pr` uses `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` login. A run that did not pass verification opens as a draft. [`examples/github-actions/relay-on-label.yml`](examples/github-actions/relay-on-label.yml) runs relay on any issue labelled `relay` and opens the PR.
+
+Use it from Claude Code, or any MCP client. relay serves three tools over stdio: `relay_plan`, `relay_run` (starts a run in the background) and `relay_status`.
+
+```sh
+claude mcp add relay -- relay mcp -C /path/to/repo
 ```
 
 Measure it on your own code. Use commits from after your models' training cutoff, because older public commits may have been memorised:
@@ -83,6 +107,14 @@ relay eval   -tasks tasks.jsonl -ablate relay.json -chaos relay.json -out result
 relay report -results results.jsonl -out report.md
 relay export -results results.jsonl -solver relay      # SWE-bench predictions for independent grading
 ```
+
+Let the results pick the routing. Give `relay eval` a `solo:` baseline for each agent, then:
+
+```sh
+relay tune -results results.jsonl -c relay.json -o relay.tuned.json
+```
+
+The worker becomes the cheapest agent per resolved task that is not significantly worse than the strongest (exact McNemar test, p < 0.05). The strongest agent becomes the escalation only if it solves tasks the worker misses. Agents that tie form the pool. The evidence table is printed with the advice, and with fewer than 20 paired tasks the advice is marked provisional.
 
 Describe it to other agent tooling:
 
@@ -119,7 +151,8 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
 ```json
 {
   "agents": {
-    "claude": { "type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "{prompt}"] },
+    "claude": { "type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "json", "{prompt}"],
+                "output": "claude-json" },
     "ergo":   { "type": "bedrock", "model_id": "<from Bedrock console>", "region": "us-east-1",
                 "price_in_per_mtok": 1.0, "price_out_per_mtok": 3.0, "allow_shell": true }
   },
@@ -147,7 +180,7 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
 ## Project layout
 
 ```
-cmd/relay/              CLI: one file per command (run, mine, eval, spec, ...)
+cmd/relay/              CLI: one file per command (run, resume, doctor, view, pr, mcp, eval, tune, ...)
 internal/pipeline/      the orchestrator: planner, workers, verifier, resilience, tracing
 internal/agent/         Agent interface; CLI, Bedrock and OpenAI-compatible adapters; sandboxed tools
 internal/eval/          evaluation harness: mining, grading, solvers, chaos, statistics, report
@@ -157,8 +190,12 @@ internal/config/        relay.json schema, validation, agent construction
 internal/telemetry/     OpenTelemetry setup and attribute names
 internal/agentspec/     Oracle Agent Spec export
 internal/ledger/        per-call cost and outcome ledger
+internal/doctor/        preflight checks behind `relay doctor`
+internal/view/          trace + ledger + report into the HTML run timeline
+internal/github/        GitHub REST client and pull request body for `relay pr`
+internal/tune/          routing advice from solo baselines
 docs/                   learn/ (start here), DESIGN.md, EVALUATION.md, RESILIENCE.md
-examples/               keyless demos, and ready-made configs in examples/configs/
+examples/               keyless demos, configs in examples/configs/, a GitHub Actions workflow
 scripts/                validate_agentspec.py (Oracle's SDK on the export), check_docs.py
 ```
 
@@ -178,16 +215,20 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 83 tests, all run under the race detector. Coverage is 79–97% per package. The CLI is tested end to end by building the binary and running it.
+There are 109 tests, all run under the race detector. Coverage is 72–98% per internal package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.
-- **OpenAI adapter:** tested against a fake server that speaks the real wire format.
+- **OpenAI adapter and GitHub client:** tested against fake servers that speak the real wire formats.
+- **MCP server:** tested in memory and over stdio against the built binary, with the official Go SDK client.
+- **Interruption:** a binary test sends Ctrl-C mid-run, then resumes and checks only unfinished work is redone.
 
-The new tests caught three real bugs, all now fixed and covered by regression tests:
+The tests caught five real bugs, all now fixed and covered by regression tests:
 - relay reported success when a planned task never landed;
 - relay accepted an agent that "succeeded" without changing anything;
-- parallel workers occasionally failed to start, because concurrent `git worktree` calls collided on git's lock files. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
+- parallel workers occasionally failed to start, because concurrent `git worktree` calls collided on git's lock files;
+- a task cut off by Ctrl-C was recorded as failed, so resume would have skipped it;
+- cancelling a CLI agent left its child processes holding the output pipe, which hung shutdown for seconds. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
 
 ## Docs
 

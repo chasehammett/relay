@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -118,5 +120,25 @@ func TestMergeConflictAborts(t *testing.T) {
 func TestOpenRejectsNonRepo(t *testing.T) {
 	if _, err := Open(context.Background(), t.TempDir(), "x"); err == nil {
 		t.Fatal("want error outside a git repo")
+	}
+}
+
+func TestChangedSeesModifiedNewAndRenamed(t *testing.T) {
+	dir := repo(t)
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "old.go"), []byte("package a\n"), 0o644)
+	sh(t, dir, "add", "-A")
+	sh(t, dir, "commit", "-q", "-m", "files")
+	os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n// edit\n"), 0o644) // modified, unstaged
+	os.MkdirAll(filepath.Join(dir, "sub dir"), 0o755)
+	os.WriteFile(filepath.Join(dir, "sub dir", "new.go"), []byte("package b\n"), 0o644) // untracked, space in path
+	sh(t, dir, "mv", "old.go", "renamed.go")                                            // staged rename
+	got, err := Changed(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(got)
+	if want := []string{"a.go", "renamed.go", "sub dir/new.go"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q want %q", got, want)
 	}
 }

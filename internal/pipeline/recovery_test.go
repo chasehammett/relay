@@ -5,6 +5,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/chasehammett/relay/internal/agent"
 	"github.com/chasehammett/relay/internal/config"
+	"github.com/chasehammett/relay/internal/ledger"
 	"github.com/chasehammett/relay/internal/workspace"
 )
 
@@ -186,5 +188,78 @@ func TestVerifierPassDoesNotHideUnlandedTask(t *testing.T) {
 	}
 	if rep.Rounds != 2 || rep.Outcomes[len(rep.Outcomes)-1].Task.Title != "Retry: x" {
 		t.Fatalf("unlanded task was not requeued: rounds=%d %+v", rep.Rounds, rep.Outcomes)
+	}
+}
+
+// An interrupted run resumes from its checkpoint: landed tasks are not redone,
+// the rest run, and the run can still pass.
+func TestResumeAfterInterruption(t *testing.T) {
+	plan := `{"summary":"s","tasks":[
+		{"id":"a","title":"a","instructions":"x","acceptance":"y"},
+		{"id":"b","title":"b","instructions":"x","acceptance":"y","depends_on":["a"]}]}`
+	ctx, cancel := context.WithCancel(context.Background())
+	interrupt := true
+	w := &worker{do: func(task string, _ int, dir string) error {
+		if task == "b" && interrupt {
+			cancel() // Ctrl-C while b is being worked on
+			return context.Canceled
+		}
+		return writeFile(dir, task+".txt", task+"\n")
+	}}
+	f := setup(t, &config.Config{}, static("p", plan), w.agent("w"), nil, static("v", pass))
+	var saved []byte
+	f.p.OnCheckpoint = func(r *Report) { saved, _ = json.Marshal(r) }
+
+	if _, err := f.p.Run(ctx, "goal"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want an interrupted run, got %v", err)
+	}
+	var rep Report
+	if err := json.Unmarshal(saved, &rep); err != nil || len(rep.Plan.Tasks) != 2 {
+		t.Fatalf("checkpoint: %v %+v", err, rep)
+	}
+	if last := rep.Outcomes[len(rep.Outcomes)-1]; last.Task.ID != "b" || last.Status != StatusInterrupted {
+		t.Fatalf("b should be checkpointed as interrupted, not failed: %+v", last)
+	}
+	f.p.Repo.Close(context.Background()) // the interrupted process exits
+
+	interrupt = false
+	repo, err := workspace.Reopen(context.Background(), f.repoDir, "test", rep.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close(context.Background())
+	led, _ := ledger.Open(filepath.Join(t.TempDir(), "l.jsonl"))
+	p2 := &Pipeline{Cfg: f.p.Cfg, Planner: static("p", plan), Worker: w.agent("w"), Verifier: static("v", pass),
+		Repo: repo, Ledger: led, Sleep: f.p.Sleep}
+	out, err := p2.Resume(context.Background(), &rep)
+	if err != nil || !out.Passed {
+		t.Fatalf("resume: passed=%v err=%v", out.Passed, err)
+	}
+	if w.calls["a"] != 1 {
+		t.Fatalf("task a was redone (%d calls)", w.calls["a"])
+	}
+	if out.Rounds != 1 {
+		t.Fatalf("b should finish in round 1, not as a round-%d retry", out.Rounds)
+	}
+	for _, o := range out.Outcomes {
+		if o.Status == StatusInterrupted {
+			t.Fatalf("interrupted outcome left in the final report: %+v", o)
+		}
+	}
+	if branchFile(t, f.repoDir, rep.Integration, "a.txt") != "a\n" || branchFile(t, f.repoDir, rep.Integration, "b.txt") != "b\n" {
+		t.Fatal("integration branch is missing work")
+	}
+}
+
+func TestPendingTasksCascadeSkips(t *testing.T) {
+	rep := &Report{Rounds: 1,
+		RoundTasks: []Task{{ID: "c", DependsOn: []string{"b"}}, {ID: "b", DependsOn: []string{"a"}}, {ID: "a"}, {ID: "d", DependsOn: []string{"x"}}, {ID: "x"}},
+		Outcomes:   []Outcome{{Task: Task{ID: "a"}, Round: 1, Status: StatusFailed}, {Task: Task{ID: "x"}, Round: 1, Status: StatusMerged}}}
+	pending, skipped := pendingTasks(rep)
+	if len(skipped) != 2 || skipped[0].Task.ID != "b" || skipped[1].Task.ID != "c" {
+		t.Fatalf("skipped %+v", skipped)
+	}
+	if len(pending) != 1 || pending[0].ID != "d" || len(pending[0].DependsOn) != 0 {
+		t.Fatalf("pending %+v (d's landed dependency should be dropped)", pending)
 	}
 }

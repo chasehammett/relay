@@ -1,0 +1,50 @@
+# Example: label an issue "relay" and relay opens a pull request for it.
+#
+# Copy to .github/workflows/ in your repository, commit a relay.json, and add
+# the secrets your agents need (here ANTHROPIC_API_KEY for the claude CLI).
+# relay pr opens the pull request with the workflow's GITHUB_TOKEN; a run
+# that did not pass verification is opened as a draft.
+name: relay
+
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  relay:
+    if: github.event.label.name == 'relay'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: go install github.com/chasehammett/relay/cmd/relay@latest
+      - name: Run relay on the issue
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Issue text goes through the environment into a file, never into
+          # the shell script itself, so it cannot inject commands.
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf '%s\n\n%s\n\nCloses #%s\n' "$ISSUE_TITLE" "$ISSUE_BODY" "$ISSUE_NUMBER" > "$RUNNER_TEMP/goal.md"
+          relay doctor
+          set +e
+          relay run -goal-file "$RUNNER_TEMP/goal.md" 2>&1 | tee "$RUNNER_TEMP/run.log"
+          set -e
+          id=$(sed -n 's/^relay run \([0-9-]*-[0-9a-f]*\) from.*/\1/p' "$RUNNER_TEMP/run.log" | head -1)
+          test -n "$id" || { echo "relay did not start a run"; exit 1; }
+          relay pr "$id"

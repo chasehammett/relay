@@ -194,3 +194,24 @@ func TestExampleConfigsLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIOutputValidation(t *testing.T) {
+	_, err := Load(write(t, `{"agents":{"a":{"type":"cli","command":["x"],"output":"xml"}},"roles":{"planner":"a","worker":"a","verifier":"a"}}`))
+	if err == nil || !strings.Contains(err.Error(), "claude-json") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestGateScopeValidation(t *testing.T) {
+	base := `{"agents":{"a":{"type":"cli","command":["x"]}},"roles":{"planner":"a","worker":"a","verifier":"a"},"gates":[%s]}`
+	for gate, want := range map[string]string{
+		`{"name":"t","run":"go test {packages}","scope":"changed"}`: "",
+		`{"name":"t","run":"go test ./...","scope":"changed"}`:      "needs {packages} or {files}",
+		`{"name":"t","run":"x","scope":"sometimes"}`:                "not all or changed",
+	} {
+		_, err := Load(write(t, fmt.Sprintf(base, gate)))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: %v", gate, err)
+		}
+	}
+}

@@ -19,6 +19,11 @@ Run the pipeline:
   relay init   [-c relay.json]                            write a starter config
   relay plan   [-c relay.json] [-C dir] "goal"            print the plan only
   relay run    [-c relay.json] [-C dir] "goal"            plan, implement, verify
+  relay resume [-c relay.json] [-C dir] <run-id>          continue an interrupted run
+  relay doctor [-c relay.json] [-C dir]                   check agents, credentials and gates first
+  relay view   [-C dir] [-open] <run-id>                  the run as an HTML timeline
+  relay pr     [-C dir] [-base main] <run-id>             push the result and open a GitHub pull request
+  relay mcp    [-C dir] [-c relay.json]                   serve relay_plan, relay_run, relay_status over MCP (stdio)
 
 Describe it:
   relay spec   [-c relay.json]                            export as an Oracle Agent Spec flow
@@ -28,6 +33,7 @@ Measure it:
   relay eval   -tasks tasks.jsonl -ablate relay.json -chaos relay.json
   relay report -results results.jsonl
   relay export -results results.jsonl -solver relay      (SWE-bench predictions)
+  relay tune   -results results.jsonl -c relay.json -o tuned.json   routing advice from solo baselines
 
 relay never touches your checked-out branch. Run results land on
 relay/<run-id>/integration; review and merge it yourself.
@@ -41,30 +47,42 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	args := os.Args[2:]
-	var err error
-	switch os.Args[1] {
-	case "init":
-		err = cmdInit(args)
-	case "plan", "run":
-		err = cmdRun(ctx, os.Args[1], args)
-	case "mine":
-		err = cmdMine(ctx, args)
-	case "eval":
-		err = cmdEval(ctx, args)
-	case "spec":
-		err = cmdSpec(args)
-	case "report":
-		err = cmdReport(args)
-	case "export":
-		err = cmdExport(args)
-	case "-h", "--help", "help":
-		fmt.Print(usage)
-	default:
-		err = fmt.Errorf("unknown command %q\n\n%s", os.Args[1], usage)
-	}
+	err := dispatch(ctx, os.Args[1], os.Args[2:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "relay:", err)
 		os.Exit(1)
 	}
+}
+
+// commands maps each subcommand to its implementation.
+var commands = map[string]func(ctx context.Context, args []string) error{
+	"init":   func(_ context.Context, a []string) error { return cmdInit(a) },
+	"plan":   func(ctx context.Context, a []string) error { return cmdRun(ctx, "plan", a) },
+	"run":    func(ctx context.Context, a []string) error { return cmdRun(ctx, "run", a) },
+	"resume": cmdResume,
+	"doctor": cmdDoctor,
+	"view":   cmdView,
+	"pr":     cmdPR,
+	"mcp":    cmdMCP,
+	"spec":   func(_ context.Context, a []string) error { return cmdSpec(a) },
+	"mine":   cmdMine,
+	"eval":   cmdEval,
+	"report": func(_ context.Context, a []string) error { return cmdReport(a) },
+	"export": func(_ context.Context, a []string) error { return cmdExport(a) },
+	"tune":   func(_ context.Context, a []string) error { return cmdTune(a) },
+}
+
+func dispatch(ctx context.Context, name string, args []string) error {
+	switch name {
+	case "version", "-v", "--version":
+		return cmdVersion()
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+		return nil
+	}
+	cmd, ok := commands[name]
+	if !ok {
+		return fmt.Errorf("unknown command %q\n\n%s", name, usage)
+	}
+	return cmd(ctx, args)
 }

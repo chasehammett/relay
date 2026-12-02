@@ -32,12 +32,24 @@ type Ledger struct {
 	entries []Entry
 }
 
+// Open appends to the ledger at path, first loading any entries already in
+// it, so a resumed run's totals and budget include the earlier spend.
 func Open(path string) (*Ledger, error) {
+	l := &Ledger{}
+	if data, err := os.ReadFile(path); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			var e Entry
+			if strings.TrimSpace(line) != "" && json.Unmarshal([]byte(line), &e) == nil {
+				l.entries = append(l.entries, e)
+			}
+		}
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	return &Ledger{f: f}, nil
+	l.f = f
+	return l, nil
 }
 
 func (l *Ledger) Add(e Entry) {
@@ -110,6 +122,6 @@ func (l *Ledger) Summary() string {
 		fmt.Fprintf(&b, "  %-28s calls %-3d ok %-3d tokens %d/%d  $%.4f  %s\n",
 			k, a.calls, a.ok, a.in, a.out, a.cost, a.dur.Round(time.Second))
 	}
-	fmt.Fprintf(&b, "  total metered cost: $%.4f (CLI agents report $0; check their own billing)\n", total)
+	fmt.Fprintf(&b, "  total metered cost: $%.4f (CLI agents count only with output claude-json)\n", total)
 	return b.String()
 }

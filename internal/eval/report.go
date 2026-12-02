@@ -28,7 +28,7 @@ func Report(recs []Record, nInstances int) string {
 	writeResilience(&b, recs)
 	writePairwise(&b, recs, agents)
 	writeErrors(&b, sums)
-	b.WriteString("\nCLI agents report $0 metered cost; their spend is in their own billing.\n")
+	b.WriteString("\nCLI agents are metered only with \"output\": \"claude-json\"; others show $0 here and bill separately.\n")
 	return b.String()
 }
 

@@ -15,7 +15,7 @@ import (
 func Build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 	switch s.Type {
 	case "cli":
-		return &agent.CLI{ID: name, Command: s.Command, Stdin: s.Stdin, Env: s.Env,
+		return &agent.CLI{ID: name, Command: s.Command, Stdin: s.Stdin, Env: s.Env, Output: s.Output,
 			Timeout: time.Duration(s.TimeoutMinutes) * time.Minute}, nil
 	case "openai":
 		base := s.BaseURL

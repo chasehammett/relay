@@ -1,6 +1,6 @@
 # 4. Code tour
 
-Relay is about 5,600 lines of Go, not counting tests. This page is the map: what each package is for, how a `relay run` flows through them, and where to look when you want to change something.
+Relay is about 7,900 lines of Go, not counting tests. This page is the map: what each package is for, how a `relay run` flows through them, and where to look when you want to change something.
 
 ## The packages
 
@@ -16,6 +16,10 @@ internal/
   telemetry/          OpenTelemetry tracing
   eval/               the measurement harness
   agentspec/          export to Oracle's Agent Spec format
+  doctor/             preflight checks for relay doctor
+  view/               the HTML run timeline for relay view
+  github/             pull requests for relay pr
+  tune/               routing advice for relay tune
 ```
 
 Everything is under `internal/`, which in Go means other projects can't import it. Relay is a tool, not a library, so this keeps its insides free to change.
@@ -30,6 +34,8 @@ cmd/relay
            ├─► gates ──► config, telemetry
            └─► workspace, ledger, telemetry
 ```
+
+The tools around the pipeline sit on the side: `view` and `github` read a pipeline report, `tune` reads eval results, and `doctor` reads the config. None of them is imported by the pipeline itself.
 
 ## A `relay run`, top to bottom
 
@@ -95,6 +101,10 @@ Start with `doc.go`, which lists its files by stage: dataset, grading, solvers, 
 | the tools API models can use | `toolSpecs` and `execTool` in `internal/agent/tools.go` |
 | what goes in the eval report | `internal/eval/report.go` and its `report_*.go` siblings |
 | a new chaos scenario | `DefaultScenarios` in `internal/eval/chaos.go` |
+| what `relay doctor` checks | `Run` in `internal/doctor/doctor.go` |
+| how the run timeline looks | `Render` in `internal/view/render.go` |
+| what resume redoes | `pendingTasks` in `internal/pipeline/resume.go` |
+| the tools other agents see over MCP | `newMCPServer` in `cmd/relay/cmd_mcp.go` |
 
 ## How the tests are organised
 

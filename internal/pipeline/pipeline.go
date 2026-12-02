@@ -26,6 +26,9 @@ const (
 	StatusMerged  = "merged"
 	StatusFailed  = "failed"
 	StatusSkipped = "skipped" // a dependency failed
+	// StatusInterrupted marks a task cut off by cancellation (Ctrl-C). It is
+	// not a failure: Resume runs it again.
+	StatusInterrupted = "interrupted"
 )
 
 type Outcome struct {
@@ -47,13 +50,16 @@ type Outcome struct {
 }
 
 type Report struct {
-	RunID       string          `json:"run_id"`
-	Goal        string          `json:"goal"`
-	Base        string          `json:"base"`
-	Integration string          `json:"integration_branch"`
-	Plan        Plan            `json:"plan"`
-	Outcomes    []Outcome       `json:"outcomes"`
-	Rounds      int             `json:"rounds"`
+	RunID       string    `json:"run_id"`
+	Goal        string    `json:"goal"`
+	Base        string    `json:"base"`
+	Integration string    `json:"integration_branch"`
+	Plan        Plan      `json:"plan"`
+	Outcomes    []Outcome `json:"outcomes"`
+	Rounds      int       `json:"rounds"`
+	// RoundTasks are the tasks of the current round, kept so an interrupted
+	// run can be resumed exactly where it stopped.
+	RoundTasks  []Task          `json:"round_tasks,omitempty"`
 	GatesPassed bool            `json:"gates_passed"`
 	Verdict     Verdict         `json:"verdict"`
 	Passed      bool            `json:"passed"`
@@ -81,7 +87,10 @@ type Pipeline struct {
 	// Routes sends tasks of a given difficulty to a specific worker.
 	Pool   []agent.Agent
 	Routes map[string]agent.Agent
-	Sleep  func(context.Context, time.Duration) error
+	// OnCheckpoint, if set, is called with the report whenever it changes
+	// meaningfully: after planning, after each wave, and at the end.
+	OnCheckpoint func(*Report)
+	Sleep        func(context.Context, time.Duration) error
 
 	goal       string
 	nextSlot   int // round-robin position in the worker pool
@@ -119,23 +128,14 @@ func (p *Pipeline) callOnce(ctx context.Context, a agent.Agent, c callInfo) (age
 	return res, err
 }
 
-// Run executes the whole pipeline.
+// Run executes the whole pipeline: plan, then rounds of tasks and
+// verification. The report is checkpointed as it goes (see OnCheckpoint), so
+// an interrupted run can be continued with Resume.
 func (p *Pipeline) Run(ctx context.Context, goal string) (*Report, error) {
 	p.goal = goal
 	rep := &Report{RunID: p.Repo.RunID, Goal: goal, Base: p.Repo.Base, Integration: p.Repo.Integration}
-	ctx, span := telemetry.Tracer().Start(ctx, telemetry.OpInvokeWorkflow+" relay", trace.WithAttributes(
-		telemetry.OperationName.String(telemetry.OpInvokeWorkflow),
-		telemetry.AgentName.String("relay"),
-		telemetry.RunID.String(p.Repo.RunID)))
-	defer func() {
-		rep.Resilience = p.resilience.snapshot()
-		span.SetAttributes(telemetry.Passed.Bool(rep.Passed), telemetry.CostUSD.Float64(p.Ledger.Total()),
-			attribute.Int("relay.call_retries", rep.Resilience.CallRetries),
-			attribute.Int("relay.fallbacks", rep.Resilience.Fallbacks),
-			attribute.Int("relay.breaker_trips", rep.Resilience.BreakerTrips),
-			attribute.Int("relay.rounds", rep.Rounds))
-		span.End()
-	}()
+	ctx, end := p.startWorkflow(ctx, rep)
+	defer end()
 
 	p.logf("planning with %s...", p.Planner.Name())
 	plan, err := p.PlanOnly(ctx, goal)
@@ -147,48 +147,109 @@ func (p *Pipeline) Run(ctx context.Context, goal string) (*Report, error) {
 	for _, t := range plan.Tasks {
 		p.logf("  %s  %s  deps=%v", t.ID, t.Title, t.DependsOn)
 	}
+	rep.Rounds, rep.RoundTasks = 1, plan.Tasks
+	p.checkpoint(rep)
+	return rep, p.rounds(ctx, rep)
+}
 
-	tasks := plan.Tasks
-	for round := 1; round <= p.Cfg.MaxRounds; round++ {
-		rep.Rounds = round
-		p.logf("round %d: %d task(s)", round, len(tasks))
-		outs, err := p.execute(ctx, round, tasks)
-		rep.Outcomes = append(rep.Outcomes, outs...)
-		if err != nil {
-			rep.CostUSD = p.Ledger.Total()
-			return rep, err
-		}
-
-		p.logf("round %d: running gates on merged result", round)
-		vctx, vspan := telemetry.Tracer().Start(ctx, "relay.verify", trace.WithAttributes(telemetry.Round.Int(round)))
-		gres, ok := gates.Run(vctx, p.Repo.IntegDir, p.Cfg.Gates)
-		rep.GatesPassed = ok
-		diff, err := p.Repo.Diff(ctx)
-		if err != nil {
-			return rep, err
-		}
-
-		p.logf("round %d: verifying with %s", round, p.Verifier.Name())
-		verdict, err := p.verify(vctx, round, goal, plan, rep.Outcomes, gates.Report(gres), diff)
-		vspan.SetAttributes(attribute.Bool("relay.verifier.pass", verdict.Pass), telemetry.GatePass.Bool(ok))
-		vspan.End()
-		if err != nil {
-			rep.CostUSD = p.Ledger.Total()
-			return rep, err
-		}
-		rep.Verdict = verdict
-		unlanded := notLanded(outs)
-		p.logf("round %d: verifier pass=%v gates=%v unlanded tasks=%d: %s", round, verdict.Pass, ok, len(unlanded), verdict.Summary)
-		// The verifier and the gates only see what merged. A planned task that
-		// never landed means the plan was not carried out, whatever they say.
-		// A run that changed nothing cannot have achieved a code goal.
-		changed := strings.TrimSpace(diff) != ""
-		if verdict.Pass && ok && len(unlanded) == 0 && changed {
-			rep.Passed = true
-			break
-		}
-		tasks = fixTasks(round+1, verdict, ok, gres, unlanded)
+// startWorkflow opens the root trace span; the returned func closes it with
+// the run's totals.
+func (p *Pipeline) startWorkflow(ctx context.Context, rep *Report) (context.Context, func()) {
+	ctx, span := telemetry.Tracer().Start(ctx, telemetry.OpInvokeWorkflow+" relay", trace.WithAttributes(
+		telemetry.OperationName.String(telemetry.OpInvokeWorkflow),
+		telemetry.AgentName.String("relay"),
+		telemetry.RunID.String(p.Repo.RunID)))
+	return ctx, func() {
+		rep.Resilience = p.resilience.snapshot()
+		rep.CostUSD = p.Ledger.Total()
+		p.checkpoint(rep)
+		span.SetAttributes(telemetry.Passed.Bool(rep.Passed), telemetry.CostUSD.Float64(rep.CostUSD),
+			attribute.Int("relay.call_retries", rep.Resilience.CallRetries),
+			attribute.Int("relay.fallbacks", rep.Resilience.Fallbacks),
+			attribute.Int("relay.breaker_trips", rep.Resilience.BreakerTrips),
+			attribute.Int("relay.rounds", rep.Rounds))
+		span.End()
 	}
-	rep.CostUSD = p.Ledger.Total()
-	return rep, nil
+}
+
+// rounds runs rep.RoundTasks for round rep.Rounds, verifies, and repeats with
+// fix tasks until the run passes or the round limit is reached. Tasks that
+// already have an outcome in the current round (from before an interruption)
+// are not run again.
+func (p *Pipeline) rounds(ctx context.Context, rep *Report) error {
+	for {
+		round := rep.Rounds
+		tasks, skipped := pendingTasks(rep)
+		rep.Outcomes = append(rep.Outcomes, skipped...)
+		p.logf("round %d: %d task(s)", round, len(tasks))
+		_, err := p.execute(ctx, round, tasks, func(wave []Outcome) {
+			rep.Outcomes = append(rep.Outcomes, wave...)
+			p.checkpoint(rep)
+		})
+		if err != nil {
+			return err
+		}
+		passed, next, err := p.verifyRound(ctx, rep)
+		if err != nil {
+			return err
+		}
+		if passed {
+			rep.Passed = true
+			return nil
+		}
+		if round >= p.Cfg.MaxRounds {
+			return nil
+		}
+		rep.Rounds, rep.RoundTasks = round+1, next
+		p.checkpoint(rep)
+	}
+}
+
+// verifyRound gates and verifies the merged result. It reports whether the
+// run passed and, if not, the next round's tasks.
+func (p *Pipeline) verifyRound(ctx context.Context, rep *Report) (bool, []Task, error) {
+	round := rep.Rounds
+	p.logf("round %d: running gates on merged result", round)
+	vctx, vspan := telemetry.Tracer().Start(ctx, "relay.verify", trace.WithAttributes(telemetry.Round.Int(round)))
+	defer vspan.End()
+	gres, ok := gates.Run(vctx, p.Repo.IntegDir, p.Cfg.Gates)
+	rep.GatesPassed = ok
+	diff, err := p.Repo.Diff(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	p.logf("round %d: verifying with %s", round, p.Verifier.Name())
+	verdict, err := p.verify(vctx, round, rep.Goal, rep.Plan, rep.Outcomes, gates.Report(gres), diff)
+	vspan.SetAttributes(attribute.Bool("relay.verifier.pass", verdict.Pass), telemetry.GatePass.Bool(ok))
+	if err != nil {
+		return false, nil, err
+	}
+	rep.Verdict = verdict
+	unlanded := notLanded(outcomesInRound(rep.Outcomes, round))
+	p.logf("round %d: verifier pass=%v gates=%v unlanded tasks=%d: %s", round, verdict.Pass, ok, len(unlanded), verdict.Summary)
+	// The verifier and the gates only see what merged. A planned task that
+	// never landed means the plan was not carried out, whatever they say.
+	// A run that changed nothing cannot have achieved a code goal.
+	changed := strings.TrimSpace(diff) != ""
+	if verdict.Pass && ok && len(unlanded) == 0 && changed {
+		return true, nil, nil
+	}
+	return false, fixTasks(round+1, verdict, ok, gres, unlanded), nil
+}
+
+func outcomesInRound(all []Outcome, round int) []Outcome {
+	var out []Outcome
+	for _, o := range all {
+		if o.Round == round {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// checkpoint hands the report to OnCheckpoint, if set.
+func (p *Pipeline) checkpoint(rep *Report) {
+	if p.OnCheckpoint != nil {
+		p.OnCheckpoint(rep)
+	}
 }

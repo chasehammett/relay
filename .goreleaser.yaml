@@ -1,0 +1,27 @@
+# Release builds: `git tag v0.1.0 && git push origin v0.1.0` runs
+# .github/workflows/release.yml, which runs GoReleaser with this file.
+version: 2
+
+builds:
+  - main: ./cmd/relay
+    binary: relay
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, NOTICE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:"]

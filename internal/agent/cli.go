@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,10 @@ type CLI struct {
 	Stdin   bool          // send the prompt on stdin instead of (or as well as) argv
 	Env     []string      // extra KEY=VALUE pairs
 	Timeout time.Duration // 0 means no per-call timeout beyond ctx
+	// Output says how to read stdout: "" or "text" takes it as the answer;
+	// "claude-json" parses Claude Code's --output-format json result for the
+	// answer, the cost and the token counts.
+	Output string
 }
 
 func (c *CLI) Name() string { return c.ID }
@@ -45,6 +50,10 @@ func (c *CLI) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = req.Dir
+	ownProcessGroup(cmd)
+	// After cancellation, stop waiting for output pipes a stray child may
+	// still hold open, so Ctrl-C returns promptly.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(os.Environ(), c.Env...)
 	if c.Stdin {
 		cmd.Stdin = strings.NewReader(req.Prompt)
@@ -58,6 +67,51 @@ func (c *CLI) Run(ctx context.Context, req Request) (Result, error) {
 	res := Result{Output: stdout.String(), Duration: time.Since(start)}
 	if err != nil {
 		return res, fmt.Errorf("agent %s: %w: %s", c.ID, err, Tail(stderr.String(), 2000))
+	}
+	if c.Output == OutputClaudeJSON {
+		parsed, err := parseClaudeJSON(stdout.Bytes())
+		if err != nil {
+			return res, fmt.Errorf("agent %s: %w", c.ID, err)
+		}
+		parsed.Duration = res.Duration
+		return parsed, nil
+	}
+	return res, nil
+}
+
+// OutputClaudeJSON is the CLI output mode for `claude -p --output-format json`.
+const OutputClaudeJSON = "claude-json"
+
+// parseClaudeJSON reads Claude Code's JSON result. total_cost_usd is Claude
+// Code's own estimate and includes any subagents; input tokens include cache
+// reads and writes, which are billed too.
+func parseClaudeJSON(b []byte) (Result, error) {
+	var r struct {
+		Result       string   `json:"result"`
+		IsError      bool     `json:"is_error"`
+		Subtype      string   `json:"subtype"`
+		TotalCostUSD *float64 `json:"total_cost_usd"`
+		Usage        struct {
+			InputTokens              int64 `json:"input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(b), &r); err != nil {
+		return Result{Output: string(b)}, fmt.Errorf("output is not Claude Code JSON (is --output-format json set?): %w", err)
+	}
+	if r.TotalCostUSD == nil {
+		return Result{Output: string(b)}, fmt.Errorf("output has no total_cost_usd (is --output-format json set?)")
+	}
+	res := Result{
+		Output:       r.Result,
+		CostUSD:      *r.TotalCostUSD,
+		InputTokens:  r.Usage.InputTokens + r.Usage.CacheCreationInputTokens + r.Usage.CacheReadInputTokens,
+		OutputTokens: r.Usage.OutputTokens,
+	}
+	if r.IsError {
+		return res, fmt.Errorf("claude reported an error (%s): %s", r.Subtype, Tail(r.Result, 500))
 	}
 	return res, nil
 }
