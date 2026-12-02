@@ -197,4 +197,4 @@ The new tests caught three real bugs, all now fixed and covered by regression te
 
 ## License
 
-MIT
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
