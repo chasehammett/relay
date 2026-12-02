@@ -208,4 +208,4 @@ None of these were caught by the original unit tests. The first two were caught 
 - `relay tune` does not suggest `by_difficulty` routes: solo baselines have no planner difficulty tags. Use `-ablate` for that.
 - The MCP server runs one relay run at a time.
 - The mining test parser understands `go test -json`. Other languages use the whole-suite `exit` parser, which is coarser.
-- The `codex` and `opencode` presets follow those tools' documented headless modes but have not been run in CI. The `claude -p` flags were checked against the installed CLI.
+- Agent CLI flags were checked against installed versions (Claude Code 2.1.334, Codex 0.173.0, OpenCode 1.19.6): each parses its flags, runs headless in a git worktree, and exits non-zero when not logged in, so relay retries or falls back. Codex dropped `--full-auto`; relay's example uses `--sandbox workspace-write`. These CLIs change often, so recheck after upgrading.

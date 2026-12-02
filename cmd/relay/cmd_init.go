@@ -18,6 +18,6 @@ func cmdInit(args []string) error {
 	if err := os.WriteFile(*cfgPath, []byte(config.Sample), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s. Set the Ergo model_id from the Bedrock console and edit gates for your project.\n", *cfgPath)
+	fmt.Printf("wrote %s. Enable Ergo in the Bedrock console, edit gates for your project, then run relay doctor.\n", *cfgPath)
 	return nil
 }

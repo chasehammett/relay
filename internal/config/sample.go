@@ -13,7 +13,7 @@ const Sample = `{
     },
     "ergo": {
       "type": "bedrock",
-      "model_id": "PASTE_ERGO_MODEL_OR_INFERENCE_PROFILE_ID_FROM_BEDROCK_CONSOLE",
+      "model_id": "global.amazon.ergo-1.0",
       "region": "us-east-1",
       "price_in_per_mtok": 1.0,
       "price_out_per_mtok": 3.0,

@@ -77,21 +77,25 @@ func TestDoctorFindsEachProblem(t *testing.T) {
 			"codex":  {Type: "cli", Command: []string{"codex", "exec"}},
 			"ergo":   {Type: "bedrock", ModelID: "PASTE_ERGO_MODEL"},
 			"nova":   {Type: "bedrock", ModelID: "amazon.nova-pro"},
+			"bare":   {Type: "bedrock", ModelID: "amazon.ergo-1.0"},
 			"gpt":    {Type: "openai", ModelID: "m", BaseURL: srv.URL, APIKeyEnv: "GOOD_KEY"},
 			"badkey": {Type: "openai", ModelID: "m", BaseURL: srv.URL, APIKeyEnv: "BAD_KEY"},
 			"nokey":  {Type: "openai", ModelID: "m"},
 			"unused": {Type: "cli", Command: []string{"claude"}},
 		},
 		Roles:   config.Roles{Planner: "claude", Worker: "codex", Escalation: "ergo", Verifier: "nova"},
-		Routing: config.Routing{Pool: []string{"codex", "gpt", "badkey", "nokey"}},
+		Routing: config.Routing{Pool: []string{"codex", "gpt", "badkey", "nokey", "bare"}},
 		Gates:   []config.Gate{{Name: "test", Run: "go test ./..."}, {Name: "lint", Run: "golangci-lint run"}, {Name: "check", Run: "test -f x"}},
 	}
 	cs := Run(context.Background(), cfg, repo(t, true), fakeEnv(map[string]string{"GOOD_KEY": "good", "BAD_KEY": "bad"}, srv))
+	if c := find(t, cs, "agent bare"); !strings.Contains(c.Fix, "global.amazon.ergo-1.0") {
+		t.Errorf("a bare Ergo model ID should point at the inference profile: %+v", c)
+	}
 
 	for name, want := range map[string]Status{
 		"repository": OK, "working tree": OK, "git identity": OK,
 		"agent claude": OK, "agent codex": Fail, "agent ergo": Fail, "agent nova": Fail,
-		"agent gpt": OK, "agent badkey": Fail, "agent nokey": Fail, "agent unused": Warn,
+		"agent gpt": OK, "agent badkey": Fail, "agent nokey": Fail, "agent unused": Warn, "agent bare": Fail,
 		"gate test": OK, "gate lint": Warn, "gate check": OK, "budget": Warn,
 	} {
 		if got := find(t, cs, name); got.Status != want {

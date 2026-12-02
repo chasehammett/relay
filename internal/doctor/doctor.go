@@ -169,6 +169,11 @@ func checkAgent(ctx context.Context, name string, a config.AgentSpec, env Env) C
 			c.Status, c.Detail, c.Fix = Fail, "model_id is still a placeholder", "copy the model or inference profile ID from the Bedrock console into model_id"
 			return c
 		}
+		if strings.HasPrefix(a.ModelID, "amazon.ergo-") {
+			c.Status, c.Detail, c.Fix = Fail, "Ergo is served only through cross-Region inference profiles",
+				"use global."+a.ModelID+" (or us."+a.ModelID+" to stay in the US)"
+			return c
+		}
 		if err := env.AWSCreds(ctx, a.Region, a.Profile); err != nil {
 			c.Status, c.Detail, c.Fix = Fail, "no usable AWS credentials: "+firstLine(err.Error()),
 				"run `aws sso login` (or `aws configure`), or set AWS_PROFILE"

@@ -80,7 +80,7 @@ relay version
 Then, in your repository:
 
 ```sh
-relay init                                   # writes relay.json; set the Ergo model_id
+relay init                                   # writes relay.json (planner Claude Code, worker Ergo on Bedrock)
 relay doctor                                 # checks git, every agent's binary or credentials, gates, budget
 relay plan "add rate limiting to /login"     # see the plan only
 relay run  "add rate limiting to /login"     # plan, implement, verify
@@ -126,7 +126,7 @@ relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Speci
 
 | `type` | runs | key |
 |---|---|---|
-| `cli` | any headless coding agent (`claude -p`, `codex exec`, `opencode run`, your own script) | the agent's own login |
+| `cli` | any headless coding agent (`claude -p`, `codex exec --sandbox workspace-write`, `opencode run --auto`, your own script) | the agent's own login |
 | `bedrock` | any Bedrock Converse model (Ergo, Claude, Nova, Kimi, ...) with relay's sandboxed file and shell tools | AWS credential chain |
 | `openai` | any Chat Completions server (OpenAI, OpenRouter, Groq, Together, Ollama, vLLM, ...) with the same tools | read from an environment variable, never from the file |
 
@@ -153,7 +153,7 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
   "agents": {
     "claude": { "type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "json", "{prompt}"],
                 "output": "claude-json" },
-    "ergo":   { "type": "bedrock", "model_id": "<from Bedrock console>", "region": "us-east-1",
+    "ergo":   { "type": "bedrock", "model_id": "global.amazon.ergo-1.0", "region": "us-east-1",
                 "price_in_per_mtok": 1.0, "price_out_per_mtok": 3.0, "allow_shell": true }
   },
   "roles": { "planner": "claude", "worker": "ergo", "escalation": "claude", "verifier": "claude" },
