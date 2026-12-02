@@ -18,6 +18,8 @@ goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git w
                                gates + Verifier ─► pass, or fix tasks → next round
 ```
 
+**New to relay?** Start with the guide in [`docs/learn/`](docs/learn/README.md). It goes from "what is a coding agent?" to running, changing and measuring relay, in eight short pages with exercises.
+
 ## Three things it does
 
 **1. Orchestrate.** A strong model plans and reviews; cheaper models do most of the implementation; your build and test commands decide what passes. Tasks run in dependency waves, each in its own git worktree, and merge into one integration branch. Your checkout is never touched.
@@ -155,9 +157,9 @@ internal/config/        relay.json schema, validation, agent construction
 internal/telemetry/     OpenTelemetry setup and attribute names
 internal/agentspec/     Oracle Agent Spec export
 internal/ledger/        per-call cost and outcome ledger
-docs/                   DESIGN.md, EVALUATION.md, RESILIENCE.md
+docs/                   learn/ (start here), DESIGN.md, EVALUATION.md, RESILIENCE.md
 examples/               keyless demos, and ready-made configs in examples/configs/
-scripts/                validate_agentspec.py (runs Oracle's SDK against the export)
+scripts/                validate_agentspec.py (Oracle's SDK on the export), check_docs.py
 ```
 
 `internal/pipeline/doc.go` and `internal/eval/doc.go` map each file to its stage.
@@ -166,14 +168,15 @@ scripts/                validate_agentspec.py (runs Oracle's SDK against the exp
 
 ```sh
 make check     # gofmt, go vet, go test -race -cover
-make lint      # staticcheck (all checks), errcheck, govulncheck, complexity budget
+make lint      # staticcheck (all checks), errcheck, govulncheck, complexity budget, doc references
 ```
 
 Both run in CI. Lint is clean:
 - staticcheck runs with every check enabled;
 - errcheck allows no unchecked errors, and deliberate ignores are written as `_ =` with a reason;
 - govulncheck finds no known vulnerabilities on the pinned toolchain;
-- no non-test function exceeds a cyclomatic complexity of 15.
+- no non-test function exceeds a cyclomatic complexity of 15;
+- every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
 There are 83 tests, all run under the race detector. Coverage is 79–97% per package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.

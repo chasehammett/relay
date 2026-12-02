@@ -10,7 +10,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: staticcheck, errcheck, govulncheck, complexity budget
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: staticcheck, errcheck, govulncheck, complexity budget, doc references
         run: make lint
 
   test:
