@@ -88,7 +88,7 @@ relay report -results results.jsonl -out report.md
 
 ## How the harness itself is verified
 
-The tests in `internal/bench` use a purpose-built Go repository whose history covers every rule:
+The tests in `internal/eval` use a purpose-built Go repository whose history covers every rule:
 - a new function (FAIL_TO_PASS, with build collateral correctly filed as PASS_TO_PASS)
 - a bug fix to an existing test
 - a test that alternates pass and fail (must be dropped as flaky)

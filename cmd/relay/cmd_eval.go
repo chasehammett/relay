@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/chasehammett/relay/internal/bench"
 	"github.com/chasehammett/relay/internal/config"
+	"github.com/chasehammett/relay/internal/eval"
 	"github.com/chasehammett/relay/internal/telemetry"
 )
 
@@ -33,68 +33,88 @@ func cmdEval(ctx context.Context, args []string) error {
 	tasks := fs.String("tasks", "tasks.jsonl", "dataset from relay mine")
 	out := fs.String("out", "results.jsonl", "results file (appended; reruns resume)")
 	seeds := fs.Int("seeds", 1, "repeat each task/solver pair this many times")
-	ablate := fs.String("ablate", "", "relay.json: run the pipeline, each feature switched off, and single-agent baselines")
-	chaos := fs.String("chaos", "", "relay.json: run the pipeline with each agent broken on purpose (planner blip, worker flaky/down/no-op, verifier down)")
-	noOracles := fs.Bool("no-oracles", false, "skip the oracle harness checks")
-	var solverSpecs multiFlag
-	fs.Var(&solverSpecs, "solver", solverHelp)
+	var sel solverSelection
+	fs.StringVar(&sel.ablate, "ablate", "", "relay.json: run the pipeline, each feature switched off, and single-agent baselines")
+	fs.StringVar(&sel.chaos, "chaos", "", "relay.json: run the pipeline with each agent broken on purpose (planner blip, worker flaky/down/no-op, verifier down)")
+	fs.BoolVar(&sel.noOracles, "no-oracles", false, "skip the oracle harness checks")
+	fs.Var(&sel.specs, "solver", solverHelp)
 	_ = fs.Parse(args)
 
-	insts, err := bench.ReadJSONL[bench.Instance](*tasks)
+	insts, err := eval.ReadJSONL[eval.Instance](*tasks)
 	if err != nil {
 		return err
 	}
-	var solvers []bench.Solver
-	if !*noOracles {
-		solvers = append(solvers, bench.Gold{}, bench.Empty{}, bench.DeleteTests{})
+	solvers, err := sel.build(ctx)
+	if err != nil {
+		return err
 	}
-	if *ablate != "" {
-		cfg, err := config.Load(*ablate)
-		if err != nil {
-			return err
-		}
-		ab, err := bench.Ablations(ctx, "relay", cfg, bench.ConfigRoles(cfg))
-		if err != nil {
-			return err
-		}
-		solvers = append(solvers, ab...)
-	}
-	if *chaos != "" {
-		cfg, err := config.Load(*chaos)
-		if err != nil {
-			return err
-		}
-		if !hasSolver(solvers, "relay") {
-			solvers = append(solvers, &bench.Pipeline{ID: "relay", Cfg: cfg, Roles: bench.ConfigRoles(cfg)})
-		}
-		solvers = append(solvers, bench.Chaos("relay", cfg, bench.ConfigRoles(cfg), bench.DefaultScenarios)...)
-	}
-	for _, spec := range solverSpecs {
-		s, err := parseSolver(ctx, spec)
-		if err != nil {
-			return err
-		}
-		if !isOracle(s.Name()) || *noOracles {
-			solvers = append(solvers, s)
-		}
-	}
-	if len(solvers) == 0 {
-		return errors.New("no solvers; use -ablate relay.json, -chaos relay.json, or -solver")
-	}
-
 	shutdown, err := telemetry.Setup(ctx, strings.TrimSuffix(*out, ".jsonl")+".trace.jsonl")
 	if err != nil {
 		return err
 	}
-	defer shutdown(context.Background())
+	defer func() {
+		if err := shutdown(context.Background()); err != nil {
+			fmt.Fprintln(os.Stderr, "relay: flushing trace:", err)
+		}
+	}()
 
-	recs, err := bench.Eval(ctx, insts, solvers, bench.EvalOptions{Seeds: *seeds, Out: *out, Log: os.Stderr})
+	recs, err := eval.Run(ctx, insts, solvers, eval.Options{Seeds: *seeds, Out: *out, Log: os.Stderr})
 	fmt.Println()
-	fmt.Print(bench.Report(recs, len(insts)))
+	fmt.Print(eval.Report(recs, len(insts)))
 	return err
 }
 
-func hasSolver(ss []bench.Solver, name string) bool {
+// solverSelection is what the eval flags ask for.
+type solverSelection struct {
+	ablate, chaos string
+	noOracles     bool
+	specs         multiFlag
+}
+
+// build turns the flags into solvers: the oracles (unless disabled), the
+// ablation set, the chaos set (with an unbroken baseline), then any -solver.
+func (s *solverSelection) build(ctx context.Context) ([]eval.Solver, error) {
+	var solvers []eval.Solver
+	if !s.noOracles {
+		solvers = append(solvers, eval.Gold{}, eval.Empty{}, eval.DeleteTests{})
+	}
+	if s.ablate != "" {
+		cfg, err := config.Load(s.ablate)
+		if err != nil {
+			return nil, err
+		}
+		ab, err := eval.Ablations(ctx, "relay", cfg, eval.ConfigRoles(cfg))
+		if err != nil {
+			return nil, err
+		}
+		solvers = append(solvers, ab...)
+	}
+	if s.chaos != "" {
+		cfg, err := config.Load(s.chaos)
+		if err != nil {
+			return nil, err
+		}
+		if !hasSolver(solvers, "relay") {
+			solvers = append(solvers, &eval.RelaySolver{ID: "relay", Cfg: cfg, Roles: eval.ConfigRoles(cfg)})
+		}
+		solvers = append(solvers, eval.Chaos("relay", cfg, eval.ConfigRoles(cfg), eval.DefaultScenarios)...)
+	}
+	for _, spec := range s.specs {
+		sv, err := parseSolver(ctx, spec)
+		if err != nil {
+			return nil, err
+		}
+		if !isOracle(sv.Name()) || s.noOracles {
+			solvers = append(solvers, sv)
+		}
+	}
+	if len(solvers) == 0 {
+		return nil, errors.New("no solvers; use -ablate relay.json, -chaos relay.json, or -solver")
+	}
+	return solvers, nil
+}
+
+func hasSolver(ss []eval.Solver, name string) bool {
 	for _, s := range ss {
 		if s.Name() == name {
 			return true
@@ -105,15 +125,15 @@ func hasSolver(ss []bench.Solver, name string) bool {
 
 func isOracle(name string) bool { return strings.HasPrefix(name, "oracle-") }
 
-func parseSolver(ctx context.Context, spec string) (bench.Solver, error) {
+func parseSolver(ctx context.Context, spec string) (eval.Solver, error) {
 	parts := strings.Split(spec, ":")
 	switch parts[0] {
 	case "oracle-gold":
-		return bench.Gold{}, nil
+		return eval.Gold{}, nil
 	case "oracle-empty":
-		return bench.Empty{}, nil
+		return eval.Empty{}, nil
 	case "oracle-delete-tests":
-		return bench.DeleteTests{}, nil
+		return eval.DeleteTests{}, nil
 	case "relay":
 		if len(parts) != 2 {
 			return nil, fmt.Errorf("want relay:<config.json>, got %q", spec)
@@ -123,7 +143,7 @@ func parseSolver(ctx context.Context, spec string) (bench.Solver, error) {
 			return nil, err
 		}
 		name := "relay-" + strings.TrimSuffix(filepath.Base(parts[1]), filepath.Ext(parts[1]))
-		return &bench.Pipeline{ID: name, Cfg: cfg, Roles: bench.ConfigRoles(cfg)}, nil
+		return &eval.RelaySolver{ID: name, Cfg: cfg, Roles: eval.ConfigRoles(cfg)}, nil
 	case "solo":
 		if len(parts) != 3 {
 			return nil, fmt.Errorf("want solo:<config.json>:<agent>, got %q", spec)
@@ -140,7 +160,7 @@ func parseSolver(ctx context.Context, spec string) (bench.Solver, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &bench.Solo{ID: "solo-" + parts[2], Agent: a}, nil
+		return &eval.Solo{ID: "solo-" + parts[2], Agent: a}, nil
 	}
 	return nil, fmt.Errorf("unknown solver %q\n%s", spec, solverHelp)
 }
@@ -150,7 +170,7 @@ func cmdReport(args []string) error {
 	results := fs.String("results", "results.jsonl", "results file from relay eval")
 	out := fs.String("out", "", "also write the report to this file")
 	_ = fs.Parse(args)
-	recs, err := bench.ReadJSONL[bench.Record](*results)
+	recs, err := eval.ReadJSONL[eval.Record](*results)
 	if err != nil {
 		return err
 	}
@@ -158,7 +178,7 @@ func cmdReport(args []string) error {
 	for _, r := range recs {
 		ids[r.InstanceID] = true
 	}
-	rep := bench.Report(recs, len(ids))
+	rep := eval.Report(recs, len(ids))
 	fmt.Print(rep)
 	if *out != "" {
 		return os.WriteFile(*out, []byte(rep), 0o644)
@@ -173,11 +193,11 @@ func cmdExport(args []string) error {
 	seed := fs.Int("seed", 1, "which seed")
 	out := fs.String("out", "predictions.jsonl", "SWE-bench predictions file")
 	_ = fs.Parse(args)
-	recs, err := bench.ReadJSONL[bench.Record](*results)
+	recs, err := eval.ReadJSONL[eval.Record](*results)
 	if err != nil {
 		return err
 	}
-	preds := bench.Predictions(recs, *solver, *seed)
+	preds := eval.Predictions(recs, *solver, *seed)
 	if len(preds) == 0 {
 		return fmt.Errorf("no results for solver %q seed %d", *solver, *seed)
 	}

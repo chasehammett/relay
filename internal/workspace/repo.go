@@ -87,9 +87,11 @@ func exclude(root, pattern string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.WriteString("\n" + pattern + "\n")
-	return err
+	if _, err := f.WriteString("\n" + pattern + "\n"); err != nil {
+		_ = f.Close() // the write error is what matters
+		return err
+	}
+	return f.Close()
 }
 
 // RunDir is where logs and the ledger for this run live.

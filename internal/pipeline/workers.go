@@ -128,58 +128,22 @@ func (p *Pipeline) attempts(ctx context.Context, o *Outcome, t Task, dir, branch
 			o.Error = ctx.Err().Error()
 			return *o, false
 		}
-		o.Attempts++
-		o.Agent = a.Name()
 		role := "worker"
 		if i >= p.Cfg.MaxAttempts {
 			role = "escalation"
 		}
-		p.logf("  [%s] attempt %d with %s (%s)", t.ID, o.Attempts, a.Name(), role)
-		res, err := p.call(ctx, a, role, t.ID, o.Attempts, workerPrompt(p.goal, t, feedback, i+1), dir)
-		if err == nil && res.Agent != "" {
-			o.Agent = res.Agent // a fallback may have answered
-		}
-		if err != nil {
-			if errors.Is(err, ErrBudget) {
-				o.Error = err.Error()
-				o.budgetHit = true
-				return *o, false
-			}
-			feedback = "The agent itself errored: " + agent.Tail(err.Error(), 3000)
-			p.logf("  [%s] agent error: %s", t.ID, firstLine(err.Error()))
-			continue
-		}
-		gres, ok := gates.Run(ctx, dir, p.Cfg.Gates)
-		if !ok {
-			feedback = gates.Report(gres)
-			p.logf("  [%s] gates failed (%s)", t.ID, gres[len(gres)-1].Name)
-			continue
-		}
-		msg := fmt.Sprintf("%s\n\nAgent: %s completed relay task %s (run %s, attempt %d)", t.Title, o.Agent, t.ID, p.Repo.RunID, o.Attempts)
-		committed, err := workspace.Commit(ctx, dir, msg)
-		if err != nil {
-			o.Error = err.Error()
+		result, fb := p.attempt(ctx, o, t, dir, branch, a, role, feedback, i+1)
+		switch result {
+		case attemptLanded:
+			o.Status, o.Error, o.Escalated = StatusMerged, "", role == "escalation"
+			p.logf("  [%s] merged", t.ID)
+			return *o, false
+		case attemptConflict:
+			return *o, true
+		case attemptStop:
 			return *o, false
 		}
-		if !committed {
-			// An agent that reports success but changes nothing is a silent
-			// failure, the most dangerous kind: treat it as a failed attempt.
-			feedback = "Your attempt finished without changing any files. The task requires a code change; make it."
-			p.logf("  [%s] attempt changed nothing; treating as a failure", t.ID)
-			continue
-		}
-		if err := p.Repo.Merge(ctx, branch, "Merge relay task "+t.ID+": "+t.Title); err != nil {
-			if errors.Is(err, workspace.ErrConflict) {
-				return *o, true
-			}
-			o.Error = err.Error()
-			return *o, false
-		}
-		o.Status = StatusMerged
-		o.Error = ""
-		o.Escalated = role == "escalation"
-		p.logf("  [%s] merged", t.ID)
-		return *o, false
+		feedback = fb // attemptRetry: the next attempt sees why this one failed
 	}
 	o.Status = StatusFailed
 	if feedback != "" {
@@ -187,4 +151,57 @@ func (p *Pipeline) attempts(ctx context.Context, o *Outcome, t Task, dir, branch
 	}
 	p.logf("  [%s] failed after %d attempt(s)", t.ID, o.Attempts)
 	return *o, false
+}
+
+// attemptResult is what one attempt at a task came to.
+type attemptResult int
+
+const (
+	attemptRetry    attemptResult = iota // failed; try again with the returned feedback
+	attemptLanded                        // gates passed, committed and merged
+	attemptConflict                      // passed but conflicted on merge; redo on the new tip
+	attemptStop                          // budget spent or an infrastructure error; stop this task
+)
+
+// attempt runs one agent on the task: call it, check the gates, commit, merge.
+func (p *Pipeline) attempt(ctx context.Context, o *Outcome, t Task, dir, branch string, a agent.Agent, role, feedback string, n int) (attemptResult, string) {
+	o.Attempts++
+	o.Agent = a.Name()
+	p.logf("  [%s] attempt %d with %s (%s)", t.ID, o.Attempts, a.Name(), role)
+	res, err := p.call(ctx, a, role, t.ID, o.Attempts, workerPrompt(p.goal, t, feedback, n), dir)
+	if err != nil {
+		if errors.Is(err, ErrBudget) {
+			o.Error, o.budgetHit = err.Error(), true
+			return attemptStop, ""
+		}
+		p.logf("  [%s] agent error: %s", t.ID, firstLine(err.Error()))
+		return attemptRetry, "The agent itself errored: " + agent.Tail(err.Error(), 3000)
+	}
+	if res.Agent != "" {
+		o.Agent = res.Agent // a fallback may have answered
+	}
+	if gres, ok := gates.Run(ctx, dir, p.Cfg.Gates); !ok {
+		p.logf("  [%s] gates failed (%s)", t.ID, gres[len(gres)-1].Name)
+		return attemptRetry, gates.Report(gres)
+	}
+	msg := fmt.Sprintf("%s\n\nAgent: %s completed relay task %s (run %s, attempt %d)", t.Title, o.Agent, t.ID, p.Repo.RunID, o.Attempts)
+	committed, err := workspace.Commit(ctx, dir, msg)
+	if err != nil {
+		o.Error = err.Error()
+		return attemptStop, ""
+	}
+	if !committed {
+		// An agent that reports success but changes nothing is a silent
+		// failure, the most dangerous kind: treat it as a failed attempt.
+		p.logf("  [%s] attempt changed nothing; treating as a failure", t.ID)
+		return attemptRetry, "Your attempt finished without changing any files. The task requires a code change; make it."
+	}
+	if err := p.Repo.Merge(ctx, branch, "Merge relay task "+t.ID+": "+t.Title); err != nil {
+		if errors.Is(err, workspace.ErrConflict) {
+			return attemptConflict, ""
+		}
+		o.Error = err.Error()
+		return attemptStop, ""
+	}
+	return attemptLanded, ""
 }

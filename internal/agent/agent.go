@@ -1,7 +1,12 @@
 // Package agent defines the one contract every coding agent implements.
-// Anything that can take a prompt and work inside a directory is an agent:
-// a CLI (Claude Code, Codex, OpenCode, Aider...), a raw model API with a
-// tool loop (Bedrock/Ergo), or a test fake.
+// Anything that can take a prompt and work inside a directory is an agent.
+//
+//	agent.go          the Agent interface, Request, Result, and Func for tests
+//	cli.go            any headless CLI agent: Claude Code, Codex, OpenCode, Aider
+//	bedrock.go        any Amazon Bedrock Converse model, e.g. Ergo, Claude, Nova, Kimi
+//	openai.go         any OpenAI-compatible server: OpenAI, OpenRouter, Groq, Ollama, vLLM
+//	tools.go          the sandboxed file and shell tools API-driven models call
+//	bedrock_tools.go  translating those tools to and from the Bedrock API
 package agent
 
 import (

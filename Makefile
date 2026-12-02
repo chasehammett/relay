@@ -1,4 +1,12 @@
-.PHONY: build check test demo eval-demo spec-check
+# Tool versions used by `make lint` and CI.
+STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.2
+ERRCHECK    := github.com/kisielk/errcheck@v1.30.0
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
+GOCYCLO     := github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
+# Non-test functions above this cyclomatic complexity fail the lint.
+MAX_COMPLEXITY := 15
+
+.PHONY: build check lint test demo eval-demo spec-check
 
 build:            ## build bin/relay
 	go build -o bin/relay ./cmd/relay
@@ -7,6 +15,12 @@ check:            ## format, vet, race tests with coverage
 	@test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	go vet ./...
 	go test -race -cover ./...
+
+lint:             ## static analysis, unchecked errors, known vulnerabilities, complexity budget
+	go run $(STATICCHECK) -checks all ./...
+	go run $(ERRCHECK) -ignoretests -exclude .errcheck-excludes ./...
+	go run $(GOVULNCHECK) ./...
+	go run $(GOCYCLO) -over $(MAX_COMPLEXITY) -ignore _test .
 
 test:
 	go test ./...

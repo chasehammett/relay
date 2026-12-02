@@ -86,7 +86,7 @@ func Setup(ctx context.Context, traceFile string) (func(context.Context) error, 
 	}
 	provider, err := NewProvider(ctx, f, os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "")
 	if err != nil {
-		f.Close()
+		_ = f.Close() // the provider error is what matters
 		return nil, err
 	}
 	otel.SetTracerProvider(provider)

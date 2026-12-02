@@ -61,64 +61,67 @@ type RoleAgents struct {
 
 // BuildRoles constructs each named agent once and assigns it to its roles.
 func BuildRoles(ctx context.Context, c *Config) (RoleAgents, error) {
-	built := map[string]agent.Agent{}
-	get := func(name string) (agent.Agent, error) {
-		if name == "" {
-			return nil, nil
-		}
-		if a, ok := built[name]; ok {
-			return a, nil
-		}
-		a, err := Build(ctx, name, c.Agents[name])
-		if err != nil {
-			return nil, err
-		}
-		built[name] = a
-		return a, nil
+	b := &roleBuilder{ctx: ctx, cfg: c, built: map[string]agent.Agent{}}
+	r := RoleAgents{
+		Planner:    b.get(c.Roles.Planner),
+		Worker:     b.get(c.Roles.Worker),
+		Escalation: b.get(c.Roles.Escalation),
+		Verifier:   b.get(c.Roles.Verifier),
+		Pool:       b.list(c.Routing.Pool),
+		Routes:     b.byKey(c.Routing.ByDifficulty),
+		Fallbacks:  b.byKey(c.Resilience.Fallbacks),
 	}
-	var r RoleAgents
-	var err error
-	if r.Planner, err = get(c.Roles.Planner); err != nil {
-		return r, err
-	}
-	if r.Worker, err = get(c.Roles.Worker); err != nil {
-		return r, err
-	}
-	if r.Escalation, err = get(c.Roles.Escalation); err != nil {
-		return r, err
-	}
-	if r.Verifier, err = get(c.Roles.Verifier); err != nil {
-		return r, err
-	}
-	if len(c.Routing.Pool) == 0 {
+	if len(r.Pool) == 0 {
 		r.Pool = []agent.Agent{r.Worker}
 	}
-	for _, name := range c.Routing.Pool {
-		a, err := get(name)
-		if err != nil {
-			return r, err
-		}
-		r.Pool = append(r.Pool, a)
+	return r, b.err
+}
+
+// roleBuilder builds each named agent once, so roles that name the same
+// agent share one instance, and keeps the first error.
+type roleBuilder struct {
+	ctx   context.Context
+	cfg   *Config
+	built map[string]agent.Agent
+	err   error
+}
+
+func (b *roleBuilder) get(name string) agent.Agent {
+	if name == "" || b.err != nil {
+		return nil
 	}
-	for level, name := range c.Routing.ByDifficulty {
-		a, err := get(name)
-		if err != nil {
-			return r, err
-		}
-		if r.Routes == nil {
-			r.Routes = map[string]agent.Agent{}
-		}
-		r.Routes[level] = a
+	if a, ok := b.built[name]; ok {
+		return a
 	}
-	for from, to := range c.Resilience.Fallbacks {
-		fb, err := get(to)
-		if err != nil {
-			return r, err
-		}
-		if r.Fallbacks == nil {
-			r.Fallbacks = map[string]agent.Agent{}
-		}
-		r.Fallbacks[from] = fb
+	a, err := Build(b.ctx, name, b.cfg.Agents[name])
+	if err != nil {
+		b.err = err
+		return nil
 	}
-	return r, nil
+	b.built[name] = a
+	return a
+}
+
+func (b *roleBuilder) list(names []string) []agent.Agent {
+	var out []agent.Agent
+	for _, n := range names {
+		if a := b.get(n); a != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// byKey builds the agent each key maps to, e.g. difficulty -> agent.
+func (b *roleBuilder) byKey(m map[string]string) map[string]agent.Agent {
+	if len(m) == 0 {
+		return nil
+	}
+	out := map[string]agent.Agent{}
+	for _, k := range sortedKeys(m) {
+		if a := b.get(m[k]); a != nil {
+			out[k] = a
+		}
+	}
+	return out
 }

@@ -23,7 +23,7 @@ func decodeJSON(s string, v any) error {
 			candidates = append(candidates, s[i:])
 		}
 	}
-	var lastErr error = errors.New("no JSON object found in agent output")
+	lastErr := errors.New("no JSON object found in agent output")
 	for _, c := range candidates {
 		dec := json.NewDecoder(strings.NewReader(c))
 		if err := dec.Decode(v); err == nil {

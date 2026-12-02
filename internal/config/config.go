@@ -1,4 +1,9 @@
 // Package config loads relay.json and builds agents from it.
+//
+//	config.go    the schema, defaults, and loading
+//	validate.go  one check per section, with deterministic error messages
+//	build.go     turning config entries into live agents, shared across roles
+//	sample.go    the starter config written by relay init
 package config
 
 import (
@@ -6,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -171,67 +175,4 @@ func (c *Config) defaults() {
 	if c.MaxRounds <= 0 {
 		c.MaxRounds = 2
 	}
-}
-
-func (c *Config) Validate() error {
-	for role, name := range map[string]string{"planner": c.Roles.Planner, "worker": c.Roles.Worker, "verifier": c.Roles.Verifier} {
-		if name == "" {
-			return fmt.Errorf("roles.%s is required", role)
-		}
-		if _, ok := c.Agents[name]; !ok {
-			return fmt.Errorf("roles.%s refers to unknown agent %q", role, name)
-		}
-	}
-	if c.Roles.Escalation != "" {
-		if _, ok := c.Agents[c.Roles.Escalation]; !ok {
-			return fmt.Errorf("roles.escalation refers to unknown agent %q", c.Roles.Escalation)
-		}
-	}
-	for _, name := range c.Routing.Pool {
-		if _, ok := c.Agents[name]; !ok {
-			return fmt.Errorf("routing.pool: unknown agent %q", name)
-		}
-	}
-	for level, name := range c.Routing.ByDifficulty {
-		if !slices.Contains(Difficulties, level) {
-			return fmt.Errorf("routing.by_difficulty: %q is not one of %v", level, Difficulties)
-		}
-		if _, ok := c.Agents[name]; !ok {
-			return fmt.Errorf("routing.by_difficulty.%s: unknown agent %q", level, name)
-		}
-	}
-	for from, to := range c.Resilience.Fallbacks {
-		if _, ok := c.Agents[from]; !ok {
-			return fmt.Errorf("resilience.fallbacks: unknown agent %q", from)
-		}
-		if _, ok := c.Agents[to]; !ok {
-			return fmt.Errorf("resilience.fallbacks: %s falls back to unknown agent %q", from, to)
-		}
-		seen := map[string]bool{from: true}
-		for next, ok := to, true; ok; next, ok = c.Resilience.Fallbacks[next] {
-			if seen[next] {
-				return fmt.Errorf("resilience.fallbacks: cycle through %q", next)
-			}
-			seen[next] = true
-		}
-	}
-	for name, a := range c.Agents {
-		switch a.Type {
-		case "cli":
-			if len(a.Command) == 0 {
-				return fmt.Errorf("agent %s: cli agents need a command", name)
-			}
-		case "bedrock":
-			if a.ModelID == "" {
-				return fmt.Errorf("agent %s: bedrock agents need model_id", name)
-			}
-		case "openai":
-			if a.ModelID == "" {
-				return fmt.Errorf("agent %s: openai agents need model_id", name)
-			}
-		default:
-			return fmt.Errorf("agent %s: unknown type %q (want cli, bedrock or openai)", name, a.Type)
-		}
-	}
-	return nil
 }

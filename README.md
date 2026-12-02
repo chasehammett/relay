@@ -148,7 +148,7 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
 cmd/relay/              CLI: one file per command (run, mine, eval, spec, ...)
 internal/pipeline/      the orchestrator: planner, workers, verifier, resilience, tracing
 internal/agent/         Agent interface; CLI, Bedrock and OpenAI-compatible adapters; sandboxed tools
-internal/bench/         evaluation harness: mining, grading, solvers, chaos, statistics, report
+internal/eval/          evaluation harness: mining, grading, solvers, chaos, statistics, report
 internal/workspace/     git worktrees and the integration branch
 internal/gates/         build/test/lint runner
 internal/config/        relay.json schema, validation, agent construction
@@ -160,15 +160,22 @@ examples/               keyless demos, and ready-made configs in examples/config
 scripts/                validate_agentspec.py (runs Oracle's SDK against the export)
 ```
 
-`internal/pipeline/doc.go` and `internal/bench/doc.go` map each file to its stage.
+`internal/pipeline/doc.go` and `internal/eval/doc.go` map each file to its stage.
 
 ## Testing
 
 ```sh
 make check     # gofmt, go vet, go test -race -cover
+make lint      # staticcheck (all checks), errcheck, govulncheck, complexity budget
 ```
 
-There are 81 tests, all run under the race detector. Coverage is 62–97% per package, and most packages are above 80%. The CLI is tested end to end by building the binary and running it.
+Both run in CI. Lint is clean:
+- staticcheck runs with every check enabled;
+- errcheck allows no unchecked errors, and deliberate ignores are written as `_ =` with a reason;
+- govulncheck finds no known vulnerabilities on the pinned toolchain;
+- no non-test function exceeds a cyclomatic complexity of 15.
+
+There are 83 tests, all run under the race detector. Coverage is 79–97% per package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.

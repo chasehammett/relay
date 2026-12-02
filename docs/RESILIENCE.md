@@ -40,7 +40,7 @@ Two pipeline rules close the gaps the mechanisms above cannot:
 | `worker-noop` | the worker "succeeds" but changes nothing |
 | `verifier-down` | every verifier call fails |
 
-Faults are injected by `bench.Faulty`, which wraps a real agent and keeps its name. The configured fallbacks therefore still apply, exactly as they would in production.
+Faults are injected by `eval.Faulty`, which wraps a real agent and keeps its name. The configured fallbacks therefore still apply, exactly as they would in production.
 
 For each scenario the report shows:
 - resolved tasks, against the unbroken baseline;

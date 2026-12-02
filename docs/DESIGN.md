@@ -56,7 +56,7 @@ every agent call ─► retries with backoff ─► fallback agent ─► circui
 | `workspace` | git worktrees, commits, merges into the integration branch, cleanup |
 | `gates` | running build/test/lint commands |
 | `config` | `relay.json` schema, defaults, validation, agent construction |
-| `bench` | the evaluation harness: mining, grading, solvers, chaos, statistics, report |
+| `eval` | the evaluation harness: mining, grading, solvers, chaos, statistics, report |
 | `telemetry` | OpenTelemetry setup and attribute names |
 | `agentspec` | export to Oracle's Open Agent Specification |
 | `ledger` | append-only JSONL record of every agent call |

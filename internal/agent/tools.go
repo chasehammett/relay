@@ -63,67 +63,86 @@ func safePath(root, p string) (string, error) {
 	return full, nil
 }
 
+// execTool runs one tool call inside root and returns its text result.
 func execTool(ctx context.Context, root, name string, in map[string]any, allowShell bool, timeout time.Duration) (string, error) {
 	arg := func(k string) string { s, _ := in[k].(string); return s }
 	switch name {
 	case "list_files":
-		dir, err := safePath(root, arg("path"))
-		if err != nil {
-			return "", err
-		}
-		var files []string
-		err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules") {
-				return filepath.SkipDir
-			}
-			if !d.IsDir() {
-				rel, _ := filepath.Rel(root, p)
-				files = append(files, rel)
-			}
-			if len(files) >= 500 {
-				return filepath.SkipAll
-			}
-			return nil
-		})
-		sort.Strings(files)
-		return strings.Join(files, "\n"), err
+		return listFiles(root, arg("path"))
 	case "read_file":
-		p, err := safePath(root, arg("path"))
-		if err != nil {
-			return "", err
-		}
-		data, err := os.ReadFile(p)
-		return string(data), err
+		return readFile(root, arg("path"))
 	case "write_file":
-		p, err := safePath(root, arg("path"))
-		if err != nil {
-			return "", err
-		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			return "", err
-		}
-		content := arg("content")
-		return fmt.Sprintf("wrote %d bytes", len(content)), os.WriteFile(p, []byte(content), 0o644)
+		return writeFile(root, arg("path"), arg("content"))
 	case "run_command":
 		if !allowShell {
 			return "", errors.New("run_command is disabled for this agent")
 		}
-		if timeout <= 0 {
-			timeout = 5 * time.Minute
-		}
-		cctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		cmd := exec.CommandContext(cctx, "sh", "-c", arg("command"))
-		cmd.Dir = root
-		b, err := cmd.CombinedOutput()
-		if err != nil {
-			return string(b) + "\nexit: " + err.Error(), nil // the model needs to see failures, not a tool error
-		}
-		return string(b), nil
+		return runCommand(ctx, root, arg("command"), timeout)
 	default:
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
+}
+
+// listFiles walks a directory, skipping .git and node_modules, and returns up
+// to 500 paths relative to root.
+func listFiles(root, path string) (string, error) {
+	dir, err := safePath(root, path)
+	if err != nil {
+		return "", err
+	}
+	var files []string
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules"):
+			return filepath.SkipDir
+		case !d.IsDir():
+			rel, _ := filepath.Rel(root, p)
+			files = append(files, rel)
+		}
+		if len(files) >= 500 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	sort.Strings(files)
+	return strings.Join(files, "\n"), err
+}
+
+func readFile(root, path string) (string, error) {
+	p, err := safePath(root, path)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(p)
+	return string(data), err
+}
+
+func writeFile(root, path, content string) (string, error) {
+	p, err := safePath(root, path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("wrote %d bytes", len(content)), os.WriteFile(p, []byte(content), 0o644)
+}
+
+// runCommand runs a shell command in root. A failing command is not a tool
+// error: the model needs to see the output and exit status to fix things.
+func runCommand(ctx context.Context, root, command string, timeout time.Duration) (string, error) {
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "sh", "-c", command)
+	cmd.Dir = root
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(b) + "\nexit: " + err.Error(), nil
+	}
+	return string(b), nil
 }

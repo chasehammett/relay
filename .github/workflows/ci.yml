@@ -3,6 +3,16 @@ on:
   push:
   pull_request:
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: staticcheck, errcheck, govulncheck, complexity budget
+        run: make lint
+
   test:
     runs-on: ubuntu-latest
     steps:

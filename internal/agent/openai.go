@@ -187,7 +187,7 @@ func (o *OpenAI) complete(ctx context.Context, body chatRequest) (*chatResponse,
 	if err != nil {
 		return nil, err
 	}
-	defer hresp.Body.Close()
+	defer func() { _ = hresp.Body.Close() }() // read fully above; nothing to flush
 	raw, err := io.ReadAll(io.LimitReader(hresp.Body, 32<<20))
 	if err != nil {
 		return nil, err

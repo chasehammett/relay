@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/chasehammett/relay/internal/bench"
+	"github.com/chasehammett/relay/internal/eval"
 )
 
 func cmdMine(ctx context.Context, args []string) error {
@@ -23,15 +23,15 @@ func cmdMine(ctx context.Context, args []string) error {
 	runs := fs.Int("runs", 2, "runs of each test state; tests must behave the same every run")
 	stmt := fs.String("statement", "subject", "task text: subject (commit subject only) or message (full message, may describe the fix)")
 	stmtFile := fs.String("statements", "", "JSON object mapping commit SHA to task text, e.g. the linked issue")
-	testCmd := fs.String("test-cmd", strings.Join(bench.DefaultGoTestCmd, " "), "test command, split on spaces")
-	parser := fs.String("parser", bench.ParserGoTest, "gotest (go test -json) or exit (whole command is one test)")
+	testCmd := fs.String("test-cmd", strings.Join(eval.DefaultGoTestCmd, " "), "test command, split on spaces")
+	parser := fs.String("parser", eval.ParserGoTest, "gotest (go test -json) or exit (whole command is one test)")
 	out := fs.String("out", "tasks.jsonl", "output dataset")
 	_ = fs.Parse(args)
 
 	if *since == "" {
 		fmt.Fprintln(os.Stderr, "warning: no -since. Commits from before a model's training cutoff may be memorised, which inflates scores.")
 	}
-	opts := bench.MineOptions{Repo: *repo, Since: *since, Until: *until, Max: *max, Runs: *runs,
+	opts := eval.MineOptions{Repo: *repo, Since: *since, Until: *until, Max: *max, Runs: *runs,
 		Statement: *stmt, TestCmd: strings.Fields(*testCmd), Parser: *parser, Log: os.Stderr}
 	if *stmtFile != "" {
 		b, err := os.ReadFile(*stmtFile)
@@ -43,7 +43,7 @@ func cmdMine(ctx context.Context, args []string) error {
 		}
 	}
 
-	insts, rejects, err := bench.Mine(ctx, opts)
+	insts, rejects, err := eval.Mine(ctx, opts)
 	if werr := writeJSONL(*out, insts); werr != nil {
 		return werr
 	}
@@ -66,8 +66,8 @@ func writeJSONL[T any](path string, vs []T) error {
 	if err != nil {
 		return err
 	}
-	if err := bench.WriteJSONL(f, vs); err != nil {
-		f.Close()
+	if err := eval.WriteJSONL(f, vs); err != nil {
+		_ = f.Close() // the encode error is what matters
 		return err
 	}
 	return f.Close()

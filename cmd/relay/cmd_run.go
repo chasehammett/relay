@@ -29,52 +29,19 @@ func cmdRun(ctx context.Context, mode string, args []string) error {
 	goalFile := fs.String("goal-file", "", "read the goal from a file")
 	_ = fs.Parse(args)
 
-	goal := strings.TrimSpace(strings.Join(fs.Args(), " "))
-	if *goalFile != "" {
-		b, err := os.ReadFile(*goalFile)
-		if err != nil {
-			return err
-		}
-		goal = strings.TrimSpace(string(b))
-	}
-	if goal == "" {
-		return errors.New("a goal is required")
-	}
-
-	cfg, err := config.Load(*cfgPath)
+	goal, err := readGoal(fs.Args(), *goalFile)
 	if err != nil {
 		return err
 	}
-	roles, err := config.BuildRoles(ctx, cfg)
+	p, err := newPipeline(ctx, *cfgPath)
 	if err != nil {
 		return err
 	}
-	p := &pipeline.Pipeline{Cfg: cfg, Log: os.Stderr, Planner: roles.Planner, Worker: roles.Worker,
-		Escalation: roles.Escalation, Verifier: roles.Verifier, Fallbacks: roles.Fallbacks,
-		Pool: roles.Pool, Routes: roles.Routes}
-
-	runID := newRunID()
-	repo, err := workspace.Open(ctx, *dir, runID)
+	run, err := openRun(ctx, p, *dir)
 	if err != nil {
 		return err
 	}
-	defer repo.Close(context.Background())
-	p.Repo = repo
-	if err := os.MkdirAll(repo.RunDir(), 0o755); err != nil {
-		return err
-	}
-	led, err := ledger.Open(filepath.Join(repo.RunDir(), "ledger.jsonl"))
-	if err != nil {
-		return err
-	}
-	defer led.Close()
-	p.Ledger = led
-
-	shutdown, err := telemetry.Setup(ctx, filepath.Join(repo.RunDir(), "trace.jsonl"))
-	if err != nil {
-		return err
-	}
-	defer shutdown(context.Background())
+	defer run.close()
 
 	if mode == "plan" {
 		plan, err := p.PlanOnly(ctx, goal)
@@ -86,12 +53,14 @@ func cmdRun(ctx context.Context, mode string, args []string) error {
 		return nil
 	}
 
-	fmt.Fprintf(os.Stderr, "relay run %s from %s\n", runID, repo.Base[:12])
+	fmt.Fprintf(os.Stderr, "relay run %s from %s\n", p.Repo.RunID, p.Repo.Base[:12])
 	rep, runErr := p.Run(ctx, goal)
 	if rep != nil {
 		b, _ := json.MarshalIndent(rep, "", "  ")
-		_ = os.WriteFile(filepath.Join(repo.RunDir(), "report.json"), b, 0o644)
-		printSummary(ctx, repo, rep, led)
+		if err := os.WriteFile(filepath.Join(p.Repo.RunDir(), "report.json"), b, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "relay: writing report.json:", err)
+		}
+		printSummary(ctx, p.Repo, rep, p.Ledger)
 	}
 	if runErr != nil {
 		return runErr
@@ -100,6 +69,81 @@ func cmdRun(ctx context.Context, mode string, args []string) error {
 		return errors.New("verification did not pass; see report.json and the integration branch")
 	}
 	return nil
+}
+
+// readGoal takes the goal from the command line, or from a file.
+func readGoal(args []string, file string) (string, error) {
+	goal := strings.TrimSpace(strings.Join(args, " "))
+	if file != "" {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		goal = strings.TrimSpace(string(b))
+	}
+	if goal == "" {
+		return "", errors.New("a goal is required")
+	}
+	return goal, nil
+}
+
+// newPipeline loads the config and builds every agent it names.
+func newPipeline(ctx context.Context, cfgPath string) (*pipeline.Pipeline, error) {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := config.BuildRoles(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &pipeline.Pipeline{Cfg: cfg, Log: os.Stderr, Planner: roles.Planner, Worker: roles.Worker,
+		Escalation: roles.Escalation, Verifier: roles.Verifier, Fallbacks: roles.Fallbacks,
+		Pool: roles.Pool, Routes: roles.Routes}, nil
+}
+
+// runFiles owns what a run opens: the workspace, the ledger, the trace.
+type runFiles struct {
+	closers []func() error
+}
+
+// close releases everything in reverse order, reporting failures rather than
+// hiding them: a ledger or trace that did not flush is worth knowing about.
+func (r *runFiles) close() {
+	for i := len(r.closers) - 1; i >= 0; i-- {
+		if err := r.closers[i](); err != nil {
+			fmt.Fprintln(os.Stderr, "relay:", err)
+		}
+	}
+}
+
+// openRun creates the run's workspace, ledger and trace file and attaches
+// them to p. On error, anything already opened is released.
+func openRun(ctx context.Context, p *pipeline.Pipeline, dir string) (*runFiles, error) {
+	run := &runFiles{}
+	fail := func(err error) (*runFiles, error) { run.close(); return nil, err }
+
+	repo, err := workspace.Open(ctx, dir, newRunID())
+	if err != nil {
+		return nil, err
+	}
+	run.closers = append(run.closers, func() error { repo.Close(context.Background()); return nil })
+	p.Repo = repo
+	if err := os.MkdirAll(repo.RunDir(), 0o755); err != nil {
+		return fail(err)
+	}
+	led, err := ledger.Open(filepath.Join(repo.RunDir(), "ledger.jsonl"))
+	if err != nil {
+		return fail(err)
+	}
+	run.closers = append(run.closers, led.Close)
+	p.Ledger = led
+	shutdown, err := telemetry.Setup(ctx, filepath.Join(repo.RunDir(), "trace.jsonl"))
+	if err != nil {
+		return fail(err)
+	}
+	run.closers = append(run.closers, func() error { return shutdown(context.Background()) })
+	return run, nil
 }
 
 // newRunID is sortable by time and unique even for runs started in the same second.
