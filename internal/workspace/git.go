@@ -1,0 +1,171 @@
+// Package workspace isolates each task in its own git worktree and merges
+// finished work into one integration branch. Your checked-out branch is never touched.
+package workspace
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+type Repo struct {
+	Root        string // main checkout
+	RunID       string
+	Base        string // commit the run started from
+	Integration string // branch name
+	IntegDir    string // worktree holding the integration branch
+	worktrees   string
+	mu          sync.Mutex // serialises merges into integration
+}
+
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// Open prepares a run: records the base commit, creates the integration
+// branch and its worktree under .relay/ (excluded from git status).
+func Open(ctx context.Context, dir, runID string) (*Repo, error) {
+	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, fmt.Errorf("not a git repository: %w", err)
+	}
+	base, err := git(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("repository has no commits: %w", err)
+	}
+	if dirty, _ := git(ctx, root, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
+		return nil, fmt.Errorf("working tree has uncommitted changes; commit or stash first (relay starts from HEAD)")
+	}
+	if err := exclude(root, ".relay/"); err != nil {
+		return nil, err
+	}
+	r := &Repo{Root: root, RunID: runID, Base: base,
+		Integration: "relay/" + runID + "/integration",
+		worktrees:   filepath.Join(root, ".relay", "runs", runID, "wt")}
+	r.IntegDir = filepath.Join(r.worktrees, "integration")
+	if _, err := git(ctx, root, "worktree", "add", "-b", r.Integration, r.IntegDir, base); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func exclude(root, pattern string) error {
+	gitDir, err := git(context.Background(), root, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(root, gitDir)
+	}
+	p := filepath.Join(gitDir, "info", "exclude")
+	data, _ := os.ReadFile(p)
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(l) == pattern {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString("\n" + pattern + "\n")
+	return err
+}
+
+// RunDir is where logs and the ledger for this run live.
+func (r *Repo) RunDir() string { return filepath.Join(r.Root, ".relay", "runs", r.RunID) }
+
+// Tip is the current integration commit.
+func (r *Repo) Tip(ctx context.Context) (string, error) {
+	return git(ctx, r.IntegDir, "rev-parse", "HEAD")
+}
+
+// NewTask creates a fresh worktree for a task, branched from the integration tip.
+// name must be unique within the run (include the attempt for retries).
+func (r *Repo) NewTask(ctx context.Context, name string) (dir, branch string, err error) {
+	r.mu.Lock()
+	tip, err := git(ctx, r.IntegDir, "rev-parse", "HEAD")
+	r.mu.Unlock()
+	if err != nil {
+		return "", "", err
+	}
+	branch = "relay/" + r.RunID + "/" + name
+	dir = filepath.Join(r.worktrees, name)
+	if _, err := git(ctx, r.Root, "worktree", "add", "-b", branch, dir, tip); err != nil {
+		return "", "", err
+	}
+	return dir, branch, nil
+}
+
+// Commit stages everything in dir and commits. Returns false if there was nothing to commit.
+func Commit(ctx context.Context, dir, message string) (bool, error) {
+	if _, err := git(ctx, dir, "add", "-A"); err != nil {
+		return false, err
+	}
+	if st, _ := git(ctx, dir, "status", "--porcelain"); st == "" {
+		return false, nil
+	}
+	_, err := git(ctx, dir, "commit", "-q", "-m", message)
+	return err == nil, err
+}
+
+// Merge merges a task branch into integration. On conflict it aborts and
+// returns ErrConflict so the task can be redone on the new tip.
+func (r *Repo) Merge(ctx context.Context, branch, message string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := git(ctx, r.IntegDir, "merge", "--no-ff", "-q", "-m", message, branch); err != nil {
+		_, _ = git(ctx, r.IntegDir, "merge", "--abort")
+		return fmt.Errorf("%w: %v", ErrConflict, err)
+	}
+	return nil
+}
+
+var ErrConflict = fmt.Errorf("merge conflict")
+
+// Diff returns the integration diff against the run's base.
+func (r *Repo) Diff(ctx context.Context) (string, error) {
+	return git(ctx, r.IntegDir, "diff", r.Base+"..HEAD")
+}
+
+// DiffStat is a short summary for logs.
+func (r *Repo) DiffStat(ctx context.Context) (string, error) {
+	return git(ctx, r.IntegDir, "diff", "--stat", r.Base+"..HEAD")
+}
+
+// Files lists tracked files, for the planner's map of the repo.
+func (r *Repo) Files(ctx context.Context) (string, error) {
+	return git(ctx, r.IntegDir, "ls-files")
+}
+
+// RemoveWorktree drops a task worktree but keeps its branch for inspection.
+func (r *Repo) RemoveWorktree(ctx context.Context, dir string) {
+	_, _ = git(ctx, r.Root, "worktree", "remove", "--force", dir)
+}
+
+// Close removes all worktrees for the run. Task branches stay for inspection;
+// the integration branch is deleted only if nothing landed on it.
+func (r *Repo) Close(ctx context.Context) {
+	tip, _ := r.Tip(ctx)
+	r.RemoveWorktree(ctx, r.IntegDir)
+	_, _ = git(ctx, r.Root, "worktree", "prune")
+	if tip == r.Base {
+		_, _ = git(ctx, r.Root, "branch", "-D", r.Integration)
+	}
+}
