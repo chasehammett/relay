@@ -51,8 +51,8 @@ every agent call ─► retries with backoff ─► fallback agent ─► circui
 
 | package | responsibility |
 |---|---|
-| `pipeline` | planning, wave scheduling, the attempt ladder, verification rounds, resilience, tracing |
-| `agent` | the `Agent` interface, the CLI adapter, the Bedrock adapter with a confined tool loop |
+| `pipeline` | planning, wave scheduling, worker routing, the attempt ladder, verification rounds, resilience, tracing |
+| `agent` | the `Agent` interface; CLI, Bedrock and OpenAI-compatible adapters; the shared, confined tool loop |
 | `workspace` | git worktrees, commits, merges into the integration branch, cleanup |
 | `gates` | running build/test/lint commands |
 | `config` | `relay.json` schema, defaults, validation, agent construction |
@@ -103,7 +103,16 @@ Verifier issues and unlanded tasks become the next round's tasks. Gate failures 
 
 Retries with exponential backoff and jitter, then the agent's configured fallback, then a per-agent circuit breaker. See [RESILIENCE.md](RESILIENCE.md). The attempt ladder and the resilience layer handle different failures. Resilience absorbs *infrastructure* failures: crashes, timeouts, 5xx. The ladder absorbs *quality* failures: the agent answered, but the gates rejected the work.
 
-### 9. Agent-agnostic by a one-method interface
+### 9. Worker pools and routing
+
+The worker role can be a pool of models:
+- **Round robin.** Tasks are spread across the pool in plan order. Assignment happens before tasks start in parallel, so the same plan always gives the same assignment.
+- **Rotation.** With `rotate_on_retry`, each retry goes to the next pool member. Different models fail differently, so a second model often lands what the first was stuck on.
+- **Difficulty routes.** The planner tags each task easy, medium or hard, and `by_difficulty` sends a tier straight to a specific agent. Without routes, the strong model is only reached through escalation, after the cheap model has already failed.
+
+None of this is assumed to help. `-ablate` adds `-single-worker`, `-no-rotation` and `-no-routing` variants, so the report shows each one's effect on hidden tests.
+
+### 10. Agent-agnostic by a one-method interface
 
 ```go
 type Agent interface {
@@ -113,44 +122,52 @@ type Agent interface {
 ```
 
 - **CLI adapter.** Runs any headless agent. `{prompt}` is substituted only as a whole argv element, so prompt text can never reach a shell.
-- **Bedrock adapter.** Runs any Converse model with a minimal tool loop (`list_files`, `read_file`, `write_file`, and opt-in `run_command`), confined to the worktree. Absolute paths, `..` escapes and `.git` are rejected.
+- **Bedrock adapter.** Runs any Converse model.
+- **OpenAI-compatible adapter.** Runs any Chat Completions server. It uses plain HTTP, with no SDK, so OpenAI, OpenRouter, Groq and local Ollama or vLLM all work. API keys come from environment variables, never from the config file.
 
-### 10. Structured output with tolerant parsing and one retry
+Both API adapters drive the same provider-neutral tool loop (`list_files`, `read_file`, `write_file`, and opt-in `run_command`), confined to the worktree. Absolute paths, `..` escapes and `.git` are rejected. HTTP errors such as 429 or 5xx are returned as errors, so the resilience layer retries them or falls back.
+
+### 11. Structured output with tolerant parsing and one retry
 
 Planner and verifier replies are parsed from the first decodable JSON object, so prose or code fences around the JSON don't matter. Invalid plans are rejected with a specific reason and retried once: empty, duplicate ids, unknown dependencies, cycles, or ids that are not safe as branch names.
 
-### 11. Measure with hidden tests, not with relay's own verdict
+### 12. Measure with hidden tests, not with relay's own verdict
 
 The evaluation harness grades relay the way SWE-bench grades any solver. See [EVALUATION.md](EVALUATION.md). Relay's own pass/fail is recorded and scored against the hidden tests: a false accept is relay claiming success on work the maintainers' tests reject. Agreement with hidden tests is a first-class metric.
 
-### 12. Standards over invention
+### 13. Standards over invention
 
 - **Tracing:** OpenTelemetry GenAI agent conventions (`invoke_workflow`, `plan`, `invoke_agent`, with `gen_ai.*` attributes). relay-specific facts use the `relay.*` namespace so they never collide with the standard attributes. The conventions are still in Development status, so the version relay targets is pinned in `telemetry.SemconvVersion`.
 - **Workflow description:** Oracle's Open Agent Specification. Settings with no Agent Spec field go in `metadata["relay"]`. Retry settings map onto Agent Spec's own `retry_policy`.
 - **Benchmarks:** SWE-bench instance and prediction field names, so datasets and patches move to the official harness unchanged.
 
-### 13. Concurrency
+### 14. Concurrency
 
 Plain goroutines, a semaphore per wave, a mutex around merges, and a mutex around resilience state. An actor framework, such as Ergo Framework (Erlang/OTP-style supervision for Go), would pay off only if workers moved to separate machines.
 
-### 14. Commits
+### 15. Commits
 
 Commits are authored by the repository's configured git identity, so the developer is the author. One `Agent:` line names the agent that actually did the work, which after a fallback may not be the agent originally asked. There is no shared bot identity and no co-author trailer.
 
 ## Bugs the evaluation found
 
-Both were caught by tests written for the evaluation and chaos harness, not by the original unit tests. Both are fixed, and both have regression tests.
+None of these were caught by the original unit tests. The first two were caught by tests written for the evaluation and chaos harness, the third by the routing tests running under the race detector at full load. All are fixed, and all have regression tests.
 
 1. **Unlanded tasks were ignored.** One task failed every attempt. The untouched code still built, and a lenient verifier approved it, so relay reported success. The fix: every planned task must land before a run can pass. Unlanded tasks are requeued in the next round. (`TestVerifierPassDoesNotHideUnlandedTask`)
 2. **Silent no-ops counted as done.** A worker that returned success without editing anything was recorded as "landed, no changes needed". The fix: a no-change attempt is a failed attempt, so it is retried and escalated, and an empty change can never pass. (`TestSilentNoopWorkerNeverPasses`, chaos scenario `worker-noop`)
+3. **Parallel worktree creation raced.** `git worktree add` and `remove` take lock files in the shared repository. With several workers starting at once, some calls failed at random, the task never started, and it was requeued, sometimes on a different worker. It appeared as an intermittent routing test failure under load. The fix: every operation that changes git metadata goes through one mutex in `workspace.Repo`. These take milliseconds; agents still run in parallel. (`TestConcurrentWorktrees`)
 
 ## Configuration reference
 
 | key | default | meaning |
 |---|---|---|
-| `agents.<name>.type` | | `cli` or `bedrock` |
+| `agents.<name>.type` | | `cli`, `bedrock` or `openai` |
 | `command`, `stdin`, `env`, `timeout_minutes` | | CLI agent; `./` paths resolve against the config file |
 | `model_id`, `region`, `profile`, `max_turns`, `max_tokens`, `allow_shell`, `price_*_per_mtok` | | Bedrock agent |
+| `model_id`, `base_url`, `api_key_env`, `provider`, `headers`, plus the tool and price fields | `base_url` defaults to OpenAI; `api_key_env` defaults to `OPENAI_API_KEY` there | OpenAI-compatible agent |
+| `routing.pool` | `[roles.worker]` | workers to spread tasks across |
+| `routing.rotate_on_retry` | false | each retry goes to the next pool member |
+| `routing.by_difficulty` | none | `{"hard": "agent"}`; levels are easy, medium, hard |
 | `roles.planner` / `worker` / `verifier` | required | which agent fills each role |
 | `roles.escalation` | none | stronger agent after the worker gives up |
 | `gates[]` | none | `{name, run, timeout_minutes}`; all must exit 0 |

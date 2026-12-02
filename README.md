@@ -2,7 +2,10 @@
 
 **Multi-agent orchestration for coding agents, measured against hidden tests.**
 
-relay runs a planner, parallel workers and a verifier over any mix of coding agents (Claude Code, Codex, OpenCode, Amazon Ergo on Bedrock, anything with a CLI). It survives agents that fail, and it proves whether the orchestration actually works by grading it on real commits whose tests the agents never see.
+relay runs a planner, parallel workers and a verifier over any mix of coding agents and models:
+- coding CLIs: Claude Code, Codex, OpenCode
+- any model on Amazon Bedrock, including Ergo
+- any OpenAI-compatible API: OpenAI, OpenRouter, Groq, or local Ollama and vLLM It survives agents that fail, and it proves whether the orchestration actually works by grading it on real commits whose tests the agents never see.
 
 ```
 goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git worktrees
@@ -17,7 +20,12 @@ goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git w
 
 ## Three things it does
 
-**1. Orchestrate.** A strong model plans and reviews; a cheap model does most of the implementation; your build and test commands decide what passes. Tasks run in dependency waves, each in its own git worktree, and merge into one integration branch. Your checkout is never touched.
+**1. Orchestrate.** A strong model plans and reviews; cheaper models do most of the implementation; your build and test commands decide what passes. Tasks run in dependency waves, each in its own git worktree, and merge into one integration branch. Your checkout is never touched.
+
+Workers can be a **pool** of models:
+- tasks are spread across the pool
+- a retry can go to a different model
+- tasks the planner marks hard go straight to a stronger one
 
 **2. Measure.** `relay mine` turns a repository's git history into tasks with hidden tests, using SWE-bench's construction and grading rules. `relay eval` runs relay, each feature switched off (ablations), single-agent baselines, and chaos scenarios on the same tasks, then reports resolve rates with confidence intervals, cost per resolved task, paired significance tests, and how often relay's own verdict was wrong.
 
@@ -49,7 +57,10 @@ The eval demo builds a small Go repository with real history, mines three tasks 
 Invariant PASS: no injected fault produced a reported success that the hidden tests reject.
 ```
 
-Each fault is recovered by a different mechanism: the planner blip and flaky worker by retries, the dead worker and dead verifier by fallbacks, and the silent no-op worker by escalation. The demo uses scripted agents, so these numbers show that the machinery works. They are not a claim about any model. Point `relay eval` at real agents for that.
+Each fault is recovered by a different mechanism:
+- the planner blip and the flaky worker by retries
+- the dead worker and the dead verifier by fallbacks
+- the silent no-op worker by handing its retry to another model in the worker pool The demo uses scripted agents, so these numbers show that the machinery works. They are not a claim about any model. Point `relay eval` at real agents for that.
 
 ## Use it
 
@@ -76,6 +87,30 @@ Describe it to other agent tooling:
 ```sh
 relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Specification flow
 ```
+
+## Agents and routing
+
+| `type` | runs | key |
+|---|---|---|
+| `cli` | any headless coding agent (`claude -p`, `codex exec`, `opencode run`, your own script) | the agent's own login |
+| `bedrock` | any Bedrock Converse model (Ergo, Claude, Nova, Kimi, ...) with relay's sandboxed file and shell tools | AWS credential chain |
+| `openai` | any Chat Completions server (OpenAI, OpenRouter, Groq, Together, Ollama, vLLM, ...) with the same tools | read from an environment variable, never from the file |
+
+```jsonc
+"routing": {
+  "pool": ["ergo", "kimi", "codex"],       // spread tasks across these, round robin in plan order
+  "rotate_on_retry": true,                 // a retry goes to the next model in the pool
+  "by_difficulty": { "hard": "claude" }    // the planner tags each task easy, medium or hard
+}
+```
+
+Ready-made setups are in [`examples/configs/`](examples/configs): mixed CLI and Bedrock (`multi-model.json`), hosted OpenAI-compatible APIs (`openai-compatible.json`), and fully local through Ollama (`local-only.json`). To compare models head to head on your own tasks, run one config per model:
+
+```sh
+relay eval -tasks tasks.jsonl -solver relay:ergo.json -solver relay:kimi.json -solver relay:gpt.json
+```
+
+When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotation` and `-no-routing` variants. These measure whether pooling and routing pay for themselves, and the report shows which worker landed each task.
 
 ## Configuration
 
@@ -112,7 +147,7 @@ relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Speci
 ```
 cmd/relay/              CLI: one file per command (run, mine, eval, spec, ...)
 internal/pipeline/      the orchestrator: planner, workers, verifier, resilience, tracing
-internal/agent/         Agent interface; CLI adapter; Bedrock adapter with a sandboxed tool loop
+internal/agent/         Agent interface; CLI, Bedrock and OpenAI-compatible adapters; sandboxed tools
 internal/bench/         evaluation harness: mining, grading, solvers, chaos, statistics, report
 internal/workspace/     git worktrees and the integration branch
 internal/gates/         build/test/lint runner
@@ -121,7 +156,7 @@ internal/telemetry/     OpenTelemetry setup and attribute names
 internal/agentspec/     Oracle Agent Spec export
 internal/ledger/        per-call cost and outcome ledger
 docs/                   DESIGN.md, EVALUATION.md, RESILIENCE.md
-examples/               keyless demos
+examples/               keyless demos, and ready-made configs in examples/configs/
 scripts/                validate_agentspec.py (runs Oracle's SDK against the export)
 ```
 
@@ -133,12 +168,16 @@ scripts/                validate_agentspec.py (runs Oracle's SDK against the exp
 make check     # gofmt, go vet, go test -race -cover
 ```
 
-There are 67 tests, all run under the race detector. Coverage is 62–98% per package, and most packages are above 80%. The CLI is tested end to end by building the binary and running it.
+There are 81 tests, all run under the race detector. Coverage is 62–97% per package, and most packages are above 80%. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.
+- **OpenAI adapter:** tested against a fake server that speaks the real wire format.
 
-The evaluation work caught two real bugs, both now fixed and covered by regression tests. Relay used to report success when a planned task never landed. It also used to accept an agent that "succeeded" without changing anything. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
+The new tests caught three real bugs, all now fixed and covered by regression tests:
+- relay reported success when a planned task never landed;
+- relay accepted an agent that "succeeded" without changing anything;
+- parallel workers occasionally failed to start, because concurrent `git worktree` calls collided on git's lock files. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
 
 ## Docs
 

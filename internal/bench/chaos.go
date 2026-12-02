@@ -98,7 +98,17 @@ func Chaos(name string, cfg *config.Config, roles RolesFactory, scenarios []Scen
 			case "planner":
 				r.Planner = wrap(r.Planner)
 			case "worker":
+				// Break the primary worker wherever it appears: as the worker and in the pool.
+				name := r.Worker.Name()
 				r.Worker = wrap(r.Worker)
+				pool := make([]agent.Agent, len(r.Pool))
+				for i, a := range r.Pool {
+					if a.Name() == name {
+						a = r.Worker
+					}
+					pool[i] = a
+				}
+				r.Pool = pool
 			case "verifier":
 				r.Verifier = wrap(r.Verifier)
 			case "escalation":

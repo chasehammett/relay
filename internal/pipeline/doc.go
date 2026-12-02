@@ -9,6 +9,7 @@
 //	waves.go       dependency layers that can run in parallel
 //	workers.go     per-task worktree, attempt ladder, escalation, commit, merge
 //	verifier.go    verdicts and turning findings into next-round tasks
+//	routing.go     worker pool, rotation on retry, difficulty routes
 //	resilience.go  retries with backoff, fallbacks, circuit breaker
 //	tracing.go     OpenTelemetry spans for agent calls
 //	prompts.go     the prompts each role receives

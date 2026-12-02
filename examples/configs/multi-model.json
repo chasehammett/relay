@@ -1,0 +1,18 @@
+{
+  "agents": {
+    "claude": { "type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "{prompt}"], "timeout_minutes": 30 },
+    "codex":  { "type": "cli", "command": ["codex", "exec", "--full-auto", "{prompt}"], "timeout_minutes": 30 },
+    "ergo":   { "type": "bedrock", "model_id": "<Ergo model or inference profile ID from the Bedrock console>", "region": "us-east-1",
+                "price_in_per_mtok": 1.0, "price_out_per_mtok": 3.0, "allow_shell": true },
+    "kimi":   { "type": "bedrock", "model_id": "<Kimi model ID from the Bedrock console>", "region": "us-east-1", "allow_shell": true }
+  },
+  "roles": { "planner": "claude", "worker": "ergo", "escalation": "claude", "verifier": "claude" },
+  "routing": {
+    "pool": ["ergo", "kimi", "codex"],
+    "rotate_on_retry": true,
+    "by_difficulty": { "hard": "claude" }
+  },
+  "gates": [ { "name": "build", "run": "go build ./..." }, { "name": "test", "run": "go test ./..." } ],
+  "max_attempts": 3, "escalation_attempts": 1, "parallel": 3, "max_rounds": 2, "budget_usd": 15,
+  "resilience": { "fallbacks": { "ergo": "kimi", "kimi": "claude", "codex": "claude" } }
+}

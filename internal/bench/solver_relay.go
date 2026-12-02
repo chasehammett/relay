@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/chasehammett/relay/internal/agent"
 	"github.com/chasehammett/relay/internal/config"
 	"github.com/chasehammett/relay/internal/ledger"
 	"github.com/chasehammett/relay/internal/pipeline"
@@ -36,6 +38,9 @@ type Orchestration struct {
 	CallRetries  int `json:"call_retries"`
 	Fallbacks    int `json:"fallbacks"`
 	BreakerTrips int `json:"breaker_trips"`
+
+	LandedBy map[string]int `json:"landed_by,omitempty"` // agent -> tasks it landed
+	Routed   int            `json:"routed_by_difficulty"`
 }
 
 func orchestrationFrom(rep *pipeline.Report) *Orchestration {
@@ -49,9 +54,16 @@ func orchestrationFrom(rep *pipeline.Report) *Orchestration {
 		if t.Redone {
 			o.Redone++
 		}
+		if strings.HasPrefix(t.Route, "difficulty:") {
+			o.Routed++
+		}
 		switch t.Status {
 		case pipeline.StatusMerged:
 			o.Landed++
+			if o.LandedBy == nil {
+				o.LandedBy = map[string]int{}
+			}
+			o.LandedBy[t.Agent]++
 			switch {
 			case t.Escalated:
 				o.Escalated++
@@ -107,6 +119,7 @@ func (s *Pipeline) Solve(ctx context.Context, in *Instance, dir string, seed int
 	defer led.Close()
 	p := &pipeline.Pipeline{Cfg: s.Cfg, Planner: roles.Planner, Worker: roles.Worker,
 		Escalation: roles.Escalation, Verifier: roles.Verifier, Fallbacks: roles.Fallbacks, Repo: repo, Ledger: led}
+	p.Pool, p.Routes = narrowRouting(roles, s.Cfg)
 	rep, runErr := p.Run(ctx, in.ProblemStatement)
 	a := Attempt{CostUSD: led.Total(), Duration: time.Since(start), Err: runErr}
 	if rep != nil {
@@ -141,6 +154,15 @@ func Ablations(ctx context.Context, name string, cfg *config.Config, roles Roles
 	if err != nil {
 		return nil, err
 	}
+	if len(cfg.Routing.Pool) > 1 {
+		out = append(out, variant("-single-worker", func(c *config.Config) { c.Routing.Pool = nil }))
+	}
+	if cfg.Routing.RotateOnRetry && len(cfg.Routing.Pool) > 1 {
+		out = append(out, variant("-no-rotation", func(c *config.Config) { c.Routing.RotateOnRetry = false }))
+	}
+	if len(cfg.Routing.ByDifficulty) > 0 {
+		out = append(out, variant("-no-routing", func(c *config.Config) { c.Routing.ByDifficulty = nil }))
+	}
 	if r.Escalation != nil && cfg.EscalationAttempts > 0 {
 		out = append(out, variant("-no-escalation", func(c *config.Config) { c.EscalationAttempts = 0 }))
 	}
@@ -153,4 +175,30 @@ func Ablations(ctx context.Context, name string, cfg *config.Config, roles Roles
 		out = append(out, &Solo{ID: "solo-" + strong.Name(), Agent: strong})
 	}
 	return out, nil
+}
+
+// narrowRouting keeps only the pool members and routes this solver's config
+// asks for. Ablations share one roles factory but switch pooling and routing
+// off in their own config copy; this is where that takes effect.
+func narrowRouting(r config.RoleAgents, cfg *config.Config) ([]agent.Agent, map[string]agent.Agent) {
+	byName := map[string]agent.Agent{}
+	for _, a := range r.Pool {
+		byName[a.Name()] = a
+	}
+	var pool []agent.Agent
+	for _, name := range cfg.Routing.Pool {
+		if a, ok := byName[name]; ok {
+			pool = append(pool, a)
+		}
+	}
+	if len(pool) == 0 {
+		pool = []agent.Agent{r.Worker}
+	}
+	routes := map[string]agent.Agent{}
+	for level := range cfg.Routing.ByDifficulty {
+		if a, ok := r.Routes[level]; ok {
+			routes[level] = a
+		}
+	}
+	return pool, routes
 }

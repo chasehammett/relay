@@ -3,7 +3,10 @@ package pipeline
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/chasehammett/relay/internal/config"
 )
 
 // Task is one independently verifiable unit of work produced by the planner.
@@ -13,6 +16,9 @@ type Task struct {
 	Instructions string   `json:"instructions"`
 	Acceptance   string   `json:"acceptance"`
 	DependsOn    []string `json:"depends_on,omitempty"`
+	// Difficulty is the planner's estimate: easy, medium or hard. Routing can
+	// send hard tasks straight to a stronger worker. Optional.
+	Difficulty string `json:"difficulty,omitempty"`
 }
 
 type Plan struct {
@@ -27,6 +33,9 @@ func (p *Plan) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, t := range p.Tasks {
+		if t.Difficulty != "" && !slices.Contains(config.Difficulties, t.Difficulty) {
+			return fmt.Errorf("task %s: difficulty %q is not one of %v", t.ID, t.Difficulty, config.Difficulties)
+		}
 		if t.ID == "" || strings.ContainsAny(t.ID, " /\\:~^?*[") {
 			return fmt.Errorf("task id %q is empty or not branch-safe", t.ID)
 		}

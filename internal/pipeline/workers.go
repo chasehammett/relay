@@ -38,12 +38,13 @@ func (p *Pipeline) execute(ctx context.Context, round int, tasks []Task) ([]Outc
 				continue
 			}
 			wg.Add(1)
-			go func(i int, t Task) {
+			go func(i int, t Task, slot int) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				outs[i] = p.runTask(ctx, round, t)
-			}(i, t)
+				outs[i] = p.runTask(ctx, round, t, slot)
+			}(i, t, p.nextSlot)
+			p.nextSlot++ // assigned in plan order, so runs are reproducible
 		}
 		wg.Wait()
 		var budgetErr error
@@ -76,7 +77,7 @@ func failedDep(t Task, status map[string]string) string {
 // runTask: worker attempts, then escalation attempts, each checked by the gates
 // in an isolated worktree. A passing attempt is committed and merged. A merge
 // conflict redoes the task once on the new integration tip.
-func (p *Pipeline) runTask(ctx context.Context, round int, t Task) (o Outcome) {
+func (p *Pipeline) runTask(ctx context.Context, round int, t Task, slot int) (o Outcome) {
 	ctx, span := telemetry.Tracer().Start(ctx, "relay.task "+t.ID, trace.WithAttributes(
 		telemetry.TaskID.String(t.ID), telemetry.Round.Int(round)))
 	defer func() {
@@ -88,10 +89,9 @@ func (p *Pipeline) runTask(ctx context.Context, round int, t Task) (o Outcome) {
 		span.End()
 	}()
 	o = Outcome{Task: t, Round: round, Status: StatusFailed}
-	schedule := make([]agent.Agent, 0, p.Cfg.MaxAttempts+p.Cfg.EscalationAttempts)
-	for i := 0; i < p.Cfg.MaxAttempts; i++ {
-		schedule = append(schedule, p.Worker)
-	}
+	schedule, route := p.workerSchedule(t, slot)
+	o.Route = route
+	span.SetAttributes(attribute.String("relay.route", route), attribute.String("relay.difficulty", t.Difficulty))
 	if p.Escalation != nil {
 		for i := 0; i < p.Cfg.EscalationAttempts; i++ {
 			schedule = append(schedule, p.Escalation)

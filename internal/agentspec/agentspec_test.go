@@ -138,3 +138,28 @@ func TestOracleSDKLoadsExport(t *testing.T) {
 		t.Fatalf("pyagentspec rejected the export: %v\n%s", err, out)
 	}
 }
+
+// Every example config must export to a document Oracle's SDK accepts.
+func TestExampleConfigsExport(t *testing.T) {
+	if exec.Command("python3", "-c", "import pyagentspec").Run() != nil {
+		t.Skip("pyagentspec not installed (pip install pyagentspec)")
+	}
+	paths, _ := filepath.Glob(filepath.Join("..", "..", "examples", "configs", "*.json"))
+	_, file, _, _ := runtime.Caller(0)
+	script := filepath.Join(filepath.Dir(file), "..", "..", "scripts", "validate_agentspec.py")
+	for _, p := range paths {
+		c, err := config.Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := Export(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("python3", script)
+		cmd.Stdin = strings.NewReader(string(doc))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s rejected by pyagentspec: %v\n%s", p, err, out)
+		}
+	}
+}

@@ -1,0 +1,14 @@
+{
+  "agents": {
+    "gpt":        { "type": "openai", "model_id": "<OpenAI model ID>", "provider": "openai", "allow_shell": true },
+    "openrouter": { "type": "openai", "model_id": "<provider/model on OpenRouter>", "base_url": "https://openrouter.ai/api/v1",
+                    "api_key_env": "OPENROUTER_API_KEY", "provider": "openrouter", "allow_shell": true },
+    "groq":       { "type": "openai", "model_id": "<model ID on Groq>", "base_url": "https://api.groq.com/openai/v1",
+                    "api_key_env": "GROQ_API_KEY", "provider": "groq", "allow_shell": true }
+  },
+  "roles": { "planner": "gpt", "worker": "groq", "escalation": "gpt", "verifier": "gpt" },
+  "routing": { "pool": ["groq", "openrouter"], "rotate_on_retry": true },
+  "gates": [ { "name": "test", "run": "go test ./..." } ],
+  "max_attempts": 3, "escalation_attempts": 1, "parallel": 3, "max_rounds": 2, "budget_usd": 10,
+  "resilience": { "fallbacks": { "groq": "openrouter", "openrouter": "gpt" } }
+}

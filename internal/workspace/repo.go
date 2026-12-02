@@ -20,7 +20,11 @@ type Repo struct {
 	Integration string // branch name
 	IntegDir    string // worktree holding the integration branch
 	worktrees   string
-	mu          sync.Mutex // serialises merges into integration
+	// mu serialises every operation that changes git metadata: creating and
+	// removing worktrees, and merging into integration. Git guards these with
+	// lock files, so concurrent calls from parallel workers fail at random.
+	// They take milliseconds; the agents themselves still run in parallel.
+	mu sync.Mutex
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -100,8 +104,8 @@ func (r *Repo) Tip(ctx context.Context) (string, error) {
 // name must be unique within the run (include the attempt for retries).
 func (r *Repo) NewTask(ctx context.Context, name string) (dir, branch string, err error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	tip, err := git(ctx, r.IntegDir, "rev-parse", "HEAD")
-	r.mu.Unlock()
 	if err != nil {
 		return "", "", err
 	}
@@ -156,6 +160,8 @@ func (r *Repo) Files(ctx context.Context) (string, error) {
 
 // RemoveWorktree drops a task worktree but keeps its branch for inspection.
 func (r *Repo) RemoveWorktree(ctx context.Context, dir string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	_, _ = git(ctx, r.Root, "worktree", "remove", "--force", dir)
 }
 

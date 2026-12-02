@@ -7,6 +7,7 @@
     "backup-verifier": { "type": "cli", "command": ["./verifier.sh", "{prompt}"] }
   },
   "roles": { "planner": "planner", "worker": "worker", "escalation": "backup-worker", "verifier": "verifier" },
+  "routing": { "pool": ["worker", "backup-worker"], "rotate_on_retry": true },
   "gates": [ { "name": "build", "run": "go build ./..." }, { "name": "vet", "run": "go vet ./..." } ],
   "max_attempts": 2,
   "escalation_attempts": 1,

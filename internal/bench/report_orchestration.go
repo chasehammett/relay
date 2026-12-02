@@ -21,6 +21,8 @@ type OrchestrationSummary struct {
 	FixTasks, Redos, MultiRound                              int
 	// Resolved attempts that needed a retry, an escalation, or a second round.
 	RescuedResolved int
+	LandedBy        map[string]int // worker agent -> tasks it landed
+	Routed          int            // tasks sent to a worker by planner difficulty
 }
 
 func SummarizeOrchestration(recs []Record) []OrchestrationSummary {
@@ -62,6 +64,13 @@ func SummarizeOrchestration(recs []Record) []OrchestrationSummary {
 		if r.Resolved && (o.AfterRetry > 0 || o.Escalated > 0 || o.Rounds > 1) {
 			s.RescuedResolved++
 		}
+		for a, n := range o.LandedBy {
+			if s.LandedBy == nil {
+				s.LandedBy = map[string]int{}
+			}
+			s.LandedBy[a] += n
+		}
+		s.Routed += o.Routed
 	}
 	sort.Strings(names)
 	out := make([]OrchestrationSummary, 0, len(names))
@@ -94,4 +103,24 @@ func writeOrchestration(b *strings.Builder, recs []Record) {
 			s.Solver, s.Landed, pct(s.FirstTry, s.Landed), pct(s.AfterRetry, s.Landed), pct(s.Escalated, s.Landed),
 			s.Failed, s.Skipped, s.FixTasks, s.MultiRound, s.Redos, s.RescuedResolved)
 	}
+	b.WriteString("\nWhich worker landed the tasks. With a pool or difficulty routes, this shows how the work was actually split.\n\n| solver | landed by worker | routed by difficulty |\n|---|---|---|\n")
+	for _, s := range sums {
+		fmt.Fprintf(b, "| %s | %s | %d |\n", s.Solver, countLine(s.LandedBy), s.Routed)
+	}
+}
+
+func countLine(m map[string]int) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+	}
+	return strings.Join(parts, ", ")
 }

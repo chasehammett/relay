@@ -24,7 +24,7 @@ Two pipeline rules close the gaps the mechanisms above cannot:
 | planner errors once | retry | the run ends with an error and a report; nothing merged |
 | worker flaky | retry | attempt ladder, then escalation |
 | worker down | fallback, then breaker | task fails; dependents are skipped; the run does not pass |
-| worker silently does nothing | treated as a failed attempt, then escalation | task fails; the run does not pass |
+| worker silently does nothing | treated as a failed attempt; retried on another pool member, then escalation | task fails; the run does not pass |
 | verifier down | fallback | the run ends with an error; merged work stays on the integration branch for review |
 | budget exhausted | not retried, by design | the run stops cleanly with a report |
 
@@ -68,4 +68,6 @@ Retries are separate `invoke_agent` spans carrying `relay.call.try`. Fallback ca
 This runs every scenario against three mined tasks using scripted agents. Each failure is recovered by the mechanism meant for it:
 - `planner-blip` and `worker-flaky` by retries
 - `worker-down` and `verifier-down` by fallbacks
-- `worker-noop` by escalation
+- `worker-noop` by `rotate_on_retry`, which hands the retry to another worker in the pool; without a pool, escalation rescues it
+
+The report's "landed by worker" table shows the recovery: under `worker-down`, every task lands on the backup worker.

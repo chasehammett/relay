@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 type AgentSpec struct {
-	Type string `json:"type"` // "cli" or "bedrock"
+	Type string `json:"type"` // "cli", "bedrock" or "openai"
 
 	// cli
 	Command        []string `json:"command,omitempty"`
@@ -27,7 +28,18 @@ type AgentSpec struct {
 	PriceInPerMTok  float64 `json:"price_in_per_mtok,omitempty"`
 	PriceOutPerMTok float64 `json:"price_out_per_mtok,omitempty"`
 	AllowShell      bool    `json:"allow_shell,omitempty"`
+
+	// openai: any Chat Completions server (OpenAI, OpenRouter, Groq, Ollama,
+	// vLLM, ...). model_id, max_turns, max_tokens, prices and allow_shell
+	// above apply too. The key is read from the environment, never the file.
+	BaseURL   string            `json:"base_url,omitempty"`    // default https://api.openai.com/v1
+	APIKeyEnv string            `json:"api_key_env,omitempty"` // default OPENAI_API_KEY for api.openai.com
+	Provider  string            `json:"provider,omitempty"`    // for traces: openai, ollama, groq, ...
+	Headers   map[string]string `json:"headers,omitempty"`
 }
+
+// DefaultOpenAIURL is used when an openai agent sets no base_url.
+const DefaultOpenAIURL = "https://api.openai.com/v1"
 
 type Gate struct {
 	Name           string `json:"name"`
@@ -52,7 +64,24 @@ type Config struct {
 	MaxRounds          int                  `json:"max_rounds"`          // verify -> fix -> verify cycles
 	BudgetUSD          float64              `json:"budget_usd,omitempty"`
 	Resilience         Resilience           `json:"resilience,omitempty"`
+	Routing            Routing              `json:"routing,omitempty"`
 }
+
+// Routing decides which worker gets each task and each attempt.
+type Routing struct {
+	// Pool spreads tasks across several worker agents, round robin in plan
+	// order. Empty means just roles.worker.
+	Pool []string `json:"pool,omitempty"`
+	// RotateOnRetry gives each retry of a task to the next pool member, so a
+	// task one model is stuck on gets a different model's attempt.
+	RotateOnRetry bool `json:"rotate_on_retry,omitempty"`
+	// ByDifficulty sends tasks the planner tagged easy, medium or hard to a
+	// specific agent, e.g. {"hard": "claude"}. Untagged tasks use the pool.
+	ByDifficulty map[string]string `json:"by_difficulty,omitempty"`
+}
+
+// Difficulties the planner may assign.
+var Difficulties = []string{"easy", "medium", "hard"}
 
 // Resilience controls how relay survives agents that crash, time out or
 // return errors. It applies to every role.
@@ -158,6 +187,19 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("roles.escalation refers to unknown agent %q", c.Roles.Escalation)
 		}
 	}
+	for _, name := range c.Routing.Pool {
+		if _, ok := c.Agents[name]; !ok {
+			return fmt.Errorf("routing.pool: unknown agent %q", name)
+		}
+	}
+	for level, name := range c.Routing.ByDifficulty {
+		if !slices.Contains(Difficulties, level) {
+			return fmt.Errorf("routing.by_difficulty: %q is not one of %v", level, Difficulties)
+		}
+		if _, ok := c.Agents[name]; !ok {
+			return fmt.Errorf("routing.by_difficulty.%s: unknown agent %q", level, name)
+		}
+	}
 	for from, to := range c.Resilience.Fallbacks {
 		if _, ok := c.Agents[from]; !ok {
 			return fmt.Errorf("resilience.fallbacks: unknown agent %q", from)
@@ -183,8 +225,12 @@ func (c *Config) Validate() error {
 			if a.ModelID == "" {
 				return fmt.Errorf("agent %s: bedrock agents need model_id", name)
 			}
+		case "openai":
+			if a.ModelID == "" {
+				return fmt.Errorf("agent %s: openai agents need model_id", name)
+			}
 		default:
-			return fmt.Errorf("agent %s: unknown type %q (want cli or bedrock)", name, a.Type)
+			return fmt.Errorf("agent %s: unknown type %q (want cli, bedrock or openai)", name, a.Type)
 		}
 	}
 	return nil

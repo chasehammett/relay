@@ -1,0 +1,13 @@
+{
+  "agents": {
+    "local-big":   { "type": "openai", "model_id": "<a large model you pulled into Ollama>", "base_url": "http://localhost:11434/v1",
+                     "provider": "ollama", "allow_shell": true, "max_turns": 80 },
+    "local-small": { "type": "openai", "model_id": "<a small, fast model you pulled into Ollama>", "base_url": "http://localhost:11434/v1",
+                     "provider": "ollama", "allow_shell": true, "max_turns": 80 }
+  },
+  "roles": { "planner": "local-big", "worker": "local-small", "escalation": "local-big", "verifier": "local-big" },
+  "routing": { "by_difficulty": { "hard": "local-big" } },
+  "gates": [ { "name": "test", "run": "go test ./..." } ],
+  "max_attempts": 3, "escalation_attempts": 1, "parallel": 1, "max_rounds": 2,
+  "resilience": { "call_retries": 1, "fallbacks": { "local-small": "local-big" } }
+}

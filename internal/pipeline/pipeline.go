@@ -40,6 +40,8 @@ type Outcome struct {
 	Escalated bool `json:"escalated,omitempty"`
 	// Redone is true when a merge conflict forced the task to restart on a newer tip.
 	Redone bool `json:"redone,omitempty"`
+	// Route says how the worker was chosen: "pool" or "difficulty:<level>".
+	Route string `json:"route,omitempty"`
 
 	budgetHit bool
 }
@@ -75,9 +77,14 @@ type Pipeline struct {
 	// Fallbacks maps an agent's name to the agent that replaces it when it
 	// keeps failing. Sleep is the backoff wait; tests replace it.
 	Fallbacks map[string]agent.Agent
-	Sleep     func(context.Context, time.Duration) error
+	// Pool is the set of workers tasks are spread across (default: Worker).
+	// Routes sends tasks of a given difficulty to a specific worker.
+	Pool   []agent.Agent
+	Routes map[string]agent.Agent
+	Sleep  func(context.Context, time.Duration) error
 
 	goal       string
+	nextSlot   int // round-robin position in the worker pool
 	logMu      sync.Mutex
 	resilience resilienceState
 }

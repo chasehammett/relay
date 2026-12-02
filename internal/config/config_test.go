@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chasehammett/relay/internal/agent"
 )
 
 func write(t *testing.T, s string) string {
@@ -115,5 +117,80 @@ func TestBuildRolesSharesAgentsAndWiresFallbacks(t *testing.T) {
 	}
 	if r.Fallbacks["cheap"] != r.Planner {
 		t.Fatal("fallback must reuse the already-built agent")
+	}
+}
+
+func TestOpenAIAgents(t *testing.T) {
+	cfg := func(agent string) string {
+		return `{"agents":{"a":` + agent + `},"roles":{"planner":"a","worker":"a","verifier":"a"}}`
+	}
+	if _, err := Load(write(t, cfg(`{"type":"openai"}`))); err == nil || !strings.Contains(err.Error(), "need model_id") {
+		t.Fatalf("missing model_id: %v", err)
+	}
+	// Hosted OpenAI needs a key from the environment; it is never read from the file.
+	t.Setenv("OPENAI_API_KEY", "")
+	c, err := Load(write(t, cfg(`{"type":"openai","model_id":"gpt-x"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(context.Background(), "a", c.Agents["a"]); err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY") {
+		t.Fatalf("want missing-key error, got %v", err)
+	}
+	t.Setenv("OPENAI_API_KEY", "sk-1")
+	a, err := Build(context.Background(), "a", c.Agents["a"])
+	if err != nil || a.(*agent.OpenAI).APIKey != "sk-1" || a.(*agent.OpenAI).BaseURL != DefaultOpenAIURL {
+		t.Fatalf("%+v %v", a, err)
+	}
+	// A local server needs no key.
+	c, _ = Load(write(t, cfg(`{"type":"openai","model_id":"qwen","base_url":"http://localhost:11434/v1","provider":"ollama"}`)))
+	a, err = Build(context.Background(), "a", c.Agents["a"])
+	if err != nil || a.(*agent.OpenAI).APIKey != "" || a.(agent.Describer).Provider() != "ollama" {
+		t.Fatalf("local: %+v %v", a, err)
+	}
+	// A custom key variable is honoured.
+	t.Setenv("GROQ_KEY", "gk")
+	c, _ = Load(write(t, cfg(`{"type":"openai","model_id":"m","base_url":"https://api.groq.com/openai/v1","api_key_env":"GROQ_KEY"}`)))
+	if a, _ := Build(context.Background(), "a", c.Agents["a"]); a.(*agent.OpenAI).APIKey != "gk" {
+		t.Fatal("api_key_env ignored")
+	}
+}
+
+func TestRoutingValidationAndBuild(t *testing.T) {
+	base := `{"agents":{"a":{"type":"cli","command":["x"]},"b":{"type":"cli","command":["y"]}},
+	"roles":{"planner":"a","worker":"a","verifier":"a"},"routing":%s}`
+	for body, want := range map[string]string{
+		`{"pool":["a","b"],"by_difficulty":{"hard":"b"}}`: "",
+		`{"pool":["a","zz"]}`:                             "unknown agent",
+		`{"by_difficulty":{"brutal":"b"}}`:                "not one of",
+		`{"by_difficulty":{"hard":"zz"}}`:                 "unknown agent",
+	} {
+		_, err := Load(write(t, fmt.Sprintf(base, body)))
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%s: got %v, want %q", body, err, want)
+		}
+	}
+	c, _ := Load(write(t, fmt.Sprintf(base, `{"pool":["a","b"],"by_difficulty":{"hard":"b"}}`)))
+	r, err := BuildRoles(context.Background(), c)
+	if err != nil || len(r.Pool) != 2 || r.Pool[0] != r.Worker || r.Routes["hard"] != r.Pool[1] {
+		t.Fatalf("pool %v routes %v err %v", r.Pool, r.Routes, err)
+	}
+	c, _ = Load(write(t, fmt.Sprintf(base, `{}`)))
+	if r, _ := BuildRoles(context.Background(), c); len(r.Pool) != 1 || r.Pool[0] != r.Worker {
+		t.Fatal("with no pool configured, the pool is just the worker")
+	}
+}
+
+// Every shipped example config must load and validate.
+func TestExampleConfigsLoad(t *testing.T) {
+	paths, _ := filepath.Glob(filepath.Join("..", "..", "examples", "*", "relay.json"))
+	more, _ := filepath.Glob(filepath.Join("..", "..", "examples", "configs", "*.json"))
+	paths = append(paths, more...)
+	if len(paths) < 5 {
+		t.Fatalf("found only %v", paths)
+	}
+	for _, p := range paths {
+		if _, err := Load(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
 	}
 }

@@ -101,6 +101,17 @@ func (b *builder) llm(cfg *config.Config, name string) obj {
 			if spec.Region != "" {
 				meta["region"] = spec.Region
 			}
+		case "openai":
+			fields["model_id"] = spec.ModelID
+			fields["provider"] = spec.Provider
+			if spec.Provider == "" {
+				fields["provider"] = "openai"
+			}
+			url := spec.BaseURL
+			if url == "" {
+				url = config.DefaultOpenAIURL
+			}
+			fields["url"] = url
 		case "cli":
 			meta["command"] = spec.Command
 		}
@@ -224,6 +235,7 @@ func Export(cfg *config.Config) ([]byte, error) {
 			"budget_usd":          cfg.BudgetUSD,
 			"breaker_threshold":   cfg.Resilience.Threshold(),
 			"fallbacks":           fallbacks,
+			"routing":             cfg.Routing,
 			"gate_names":          gateNames,
 		}},
 		"inputs":                   props("goal"),

@@ -50,7 +50,8 @@ func cmdRun(ctx context.Context, mode string, args []string) error {
 		return err
 	}
 	p := &pipeline.Pipeline{Cfg: cfg, Log: os.Stderr, Planner: roles.Planner, Worker: roles.Worker,
-		Escalation: roles.Escalation, Verifier: roles.Verifier, Fallbacks: roles.Fallbacks}
+		Escalation: roles.Escalation, Verifier: roles.Verifier, Fallbacks: roles.Fallbacks,
+		Pool: roles.Pool, Routes: roles.Routes}
 
 	runID := newRunID()
 	repo, err := workspace.Open(ctx, *dir, runID)

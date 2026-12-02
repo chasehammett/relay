@@ -20,8 +20,9 @@ TRACKED FILES:
 %s
 
 Reply with ONLY this JSON, no prose:
-{"summary": "one sentence", "tasks": [{"id": "t1", "title": "...", "instructions": "precise steps, file paths, function names", "acceptance": "how to tell it is done", "depends_on": []}]}
-Task ids must be short and contain no spaces or slashes.`, goal, files)
+{"summary": "one sentence", "tasks": [{"id": "t1", "title": "...", "instructions": "precise steps, file paths, function names", "acceptance": "how to tell it is done", "depends_on": [], "difficulty": "easy"}]}
+Task ids must be short and contain no spaces or slashes.
+difficulty is easy, medium or hard. Use hard for tasks with subtle logic, concurrency, security, or changes that span several modules.`, goal, files)
 }
 
 func workerPrompt(goal string, t Task, feedback string, attempt int) string {
