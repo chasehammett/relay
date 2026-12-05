@@ -7,10 +7,11 @@ import (
 	"fmt"
 
 	"github.com/chasehammett/relay/internal/gates"
+	"github.com/chasehammett/relay/internal/redact"
 )
 
 func (p *Pipeline) verify(ctx context.Context, round int, goal string, plan Plan, outs []Outcome, gateReport, diff string) (Verdict, error) {
-	prompt := verifierPrompt(goal, plan, outs, gateReport, truncate(diff, 80000))
+	prompt := verifierPrompt(goal, plan, outs, gateReport, diffForReview(diff, 80000))
 	var lastErr error
 	for attempt := 1; attempt <= 2; attempt++ {
 		res, err := p.call(ctx, p.Verifier, "verifier", fmt.Sprintf("round%d", round), attempt, prompt, p.Repo.IntegDir)
@@ -35,7 +36,7 @@ func (p *Pipeline) verify(ctx context.Context, round int, goal string, plan Plan
 func notLanded(outs []Outcome) []Outcome {
 	var out []Outcome
 	for _, o := range outs {
-		if o.Status == StatusFailed || o.Status == StatusSkipped {
+		if o.Status == StatusFailed || o.Status == StatusSkipped || o.Status == StatusOverwritten {
 			out = append(out, o)
 		}
 	}
@@ -45,10 +46,18 @@ func notLanded(outs []Outcome) []Outcome {
 // fixTasks turns verifier issues (and gate failures it may not have itemised)
 // into the next round's work. Fix tasks run sequentially: they usually touch
 // the same code, so parallel merges would just conflict.
-func fixTasks(round int, v Verdict, gatesOK bool, gres []gates.Result, unlanded []Outcome) []Task {
+//
+// At most maxFix tasks are created (0 means no cap); any further issues are
+// appended to the last task's instructions rather than dropped.
+func fixTasks(round int, v Verdict, gatesOK bool, gres []gates.Result, unlanded []Outcome, maxFix int) []Task {
 	var out []Task
 	prev := ""
 	add := func(title, instr string) {
+		if maxFix > 0 && len(out) >= maxFix {
+			last := &out[len(out)-1]
+			last.Instructions += "\n\nAlso: " + title + "\n" + instr
+			return
+		}
 		id := fmt.Sprintf("r%d-fix%d", round, len(out)+1)
 		t := Task{ID: id, Title: title, Instructions: instr,
 			Acceptance: "The issue is resolved and all gates pass."}
@@ -69,7 +78,7 @@ func fixTasks(round int, v Verdict, gatesOK bool, gres []gates.Result, unlanded 
 		add("Retry: "+o.Task.Title, instr)
 	}
 	if !gatesOK && len(out) == 0 {
-		add("Make the gates pass", "The merged result fails its checks:\n"+gates.Report(gres))
+		add("Make the gates pass", "The merged result fails its checks:\n"+redact.String(gates.Report(gres)))
 	}
 	if len(out) == 0 { // verifier failed it without saying why
 		add("Address verifier concerns", "The verifier rejected the change: "+v.Summary)

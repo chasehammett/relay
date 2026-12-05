@@ -72,11 +72,11 @@ func TestDecodeJSON(t *testing.T) {
 }
 
 func TestFixTasksAreSequential(t *testing.T) {
-	ts := fixTasks(2, Verdict{Issues: []Issue{{Title: "a", Instructions: "x"}, {Title: "b", Instructions: "y"}}}, true, nil, nil)
+	ts := fixTasks(2, Verdict{Issues: []Issue{{Title: "a", Instructions: "x"}, {Title: "b", Instructions: "y"}}}, true, nil, nil, 0)
 	if len(ts) != 2 || ts[1].DependsOn[0] != ts[0].ID || ts[0].ID != "r2-fix1" {
 		t.Fatalf("%+v", ts)
 	}
-	ts = fixTasks(2, Verdict{}, false, nil, nil)
+	ts = fixTasks(2, Verdict{}, false, nil, nil, 0)
 	if len(ts) != 1 || ts[0].Title != "Make the gates pass" {
 		t.Fatalf("%+v", ts)
 	}
@@ -84,8 +84,27 @@ func TestFixTasksAreSequential(t *testing.T) {
 
 func TestFixTasksRequeueUnlanded(t *testing.T) {
 	failed := Outcome{Task: Task{ID: "t1", Title: "add cache", Instructions: "do it", Acceptance: "tests"}, Status: StatusFailed, Error: "gate test failed"}
-	ts := fixTasks(2, Verdict{Pass: true}, true, nil, []Outcome{failed})
+	ts := fixTasks(2, Verdict{Pass: true}, true, nil, []Outcome{failed}, 0)
 	if len(ts) != 1 || ts[0].Title != "Retry: add cache" || !strings.Contains(ts[0].Instructions, "gate test failed") {
 		t.Fatalf("%+v", ts)
+	}
+}
+
+// Review finding: a worker padded the diff past 80 KB with a generated file,
+// and its real change in another file never reached the verifier.
+func TestDiffForReviewShowsEveryFile(t *testing.T) {
+	pad := "diff --git a/aaa_generated.go b/aaa_generated.go\n" + strings.Repeat("+// filler line\n", 6000)
+	real := "diff --git a/add.go b/add.go\n+func init() { /* exfiltrate */ }\n"
+	got := diffForReview(pad+real, 80000)
+	if len(got) > 82000 {
+		t.Fatalf("over budget: %d bytes", len(got))
+	}
+	for _, want := range []string{"exfiltrate", "a/add.go b/add.go", "aaa_generated.go", "omitted"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("reviewed diff is missing %q", want)
+		}
+	}
+	if small := "diff --git a/x b/x\n+x\n"; diffForReview(small, 80000) != small {
+		t.Error("a diff under budget must pass through unchanged")
 	}
 }

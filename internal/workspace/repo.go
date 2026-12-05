@@ -162,13 +162,81 @@ func (r *Repo) Merge(ctx context.Context, branch, message string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, err := git(ctx, r.IntegDir, "merge", "--no-ff", "-q", "-m", message, branch); err != nil {
+		files, _ := git(ctx, r.IntegDir, "diff", "--name-only", "--diff-filter=U")
 		_, _ = git(ctx, r.IntegDir, "merge", "--abort")
-		return fmt.Errorf("%w: %v", ErrConflict, err)
+		return &ConflictError{Files: strings.Fields(files), err: err}
 	}
 	return nil
 }
 
+// ConflictError is a merge that conflicted. Files are the conflicting paths.
+type ConflictError struct {
+	Files []string
+	err   error
+}
+
+func (e *ConflictError) Error() string {
+	return fmt.Sprintf("merge conflict in %s: %v", strings.Join(e.Files, ", "), e.err)
+}
+func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
+
+// AddedLines lists, per file, the non-trivial lines a branch's last commit
+// added relative to its parent. They are the fingerprint used to check that
+// a task's change survived later merges.
+func (r *Repo) AddedLines(ctx context.Context, branch string) (map[string][]string, error) {
+	out, err := git(ctx, r.Root, "diff", "--unified=0", "--no-color", "--no-renames", branch+"^1", branch)
+	if err != nil {
+		return nil, err
+	}
+	added := map[string][]string{}
+	file := ""
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++ "):
+			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
+		case strings.HasPrefix(line, "+") && file != "/dev/null":
+			if l := strings.TrimSpace(line[1:]); len(l) >= 4 {
+				added[file] = append(added[file], l)
+			}
+		}
+	}
+	return added, nil
+}
+
+// IntegFile reads a file at the integration tip; "" if it does not exist.
+func (r *Repo) IntegFile(ctx context.Context, path string) string {
+	out, err := git(ctx, r.IntegDir, "show", "HEAD:"+path)
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
 var ErrConflict = fmt.Errorf("merge conflict")
+
+// MergeMessage is the merge commit message for a task. Its Relay-Task trailer
+// is how Landed recognises the merge later, even if relay died before it
+// could record the outcome anywhere else.
+func MergeMessage(round int, id, title string) string {
+	return fmt.Sprintf("Merge relay task %s: %s\n\nRelay-Task: %d/%s", id, title, round, id)
+}
+
+// Landed reports which tasks have a merge commit on the integration branch,
+// keyed "round/id". Git is the source of truth for what landed: a checkpoint
+// can lag behind a merge, a commit cannot.
+func (r *Repo) Landed(ctx context.Context) (map[string]bool, error) {
+	out, err := git(ctx, r.IntegDir, "log", "--format=%B", r.Base+"..HEAD")
+	if err != nil {
+		return nil, err
+	}
+	landed := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if key, ok := strings.CutPrefix(strings.TrimSpace(line), "Relay-Task: "); ok {
+			landed[key] = true
+		}
+	}
+	return landed, nil
+}
 
 // Diff returns the integration diff against the run's base.
 func (r *Repo) Diff(ctx context.Context) (string, error) {

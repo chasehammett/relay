@@ -151,7 +151,7 @@ Commits are authored by the repository's configured git identity, so the develop
 
 ### 16. Checkpoints and resume
 
-After every wave and verification round, the report is written to `report.json` through a temporary file and a rename, so an interruption never leaves half a checkpoint. A task cut off by cancellation is recorded as `interrupted`, not `failed`. `relay resume` reopens the run's integration worktree, keeps landed tasks, and runs the rest in their original waves. A task whose dependency failed stays skipped, and its dependents are skipped too. The ledger and trace are reopened in append mode, so the budget counts what the run already spent. CLI agents run in their own process group, and cancelling kills the whole group, so an agent's children cannot keep the run alive.
+After every task and verification round, the report is written to `report.json` through a temporary file and a rename, so an interruption never leaves half a checkpoint. A task cut off by cancellation is recorded as `interrupted`, not `failed`. `relay resume` reopens the run's integration worktree, keeps landed tasks, and runs the rest in their original waves. A task whose dependency failed stays skipped, and its dependents are skipped too. The ledger and trace are reopened in append mode, so the budget counts what the run already spent. CLI agents run in their own process group, and cancelling kills the whole group, so an agent's children cannot keep the run alive.
 
 ### 17. Scoped gates
 
@@ -180,8 +180,10 @@ None of these were caught by the original unit tests. The first two were caught 
 | key | default | meaning |
 |---|---|---|
 | `agents.<name>.type` | | `cli`, `bedrock` or `openai` |
-| `command`, `stdin`, `env`, `timeout_minutes` | | CLI agent; `./` paths resolve against the config file |
+| `command`, `stdin`, `env` | | CLI agent; `./` paths resolve against the config file |
+| `timeout_minutes` | 30 | wall-clock limit on one call, for every agent type |
 | `model_id`, `region`, `profile`, `max_turns`, `max_tokens`, `allow_shell`, `price_*_per_mtok` | | Bedrock agent |
+| `shell_env` | none | extra environment variables `run_command` may see; by default only PATH, HOME, locale, proxy and toolchain variables |
 | `model_id`, `base_url`, `api_key_env`, `provider`, `headers`, plus the tool and price fields | `base_url` defaults to OpenAI; `api_key_env` defaults to `OPENAI_API_KEY` there | OpenAI-compatible agent |
 | `routing.pool` | `[roles.worker]` | workers to spread tasks across |
 | `routing.rotate_on_retry` | false | each retry goes to the next pool member |
@@ -198,13 +200,32 @@ None of these were caught by the original unit tests. The first two were caught 
 | `budget_usd` | none | stop when metered spend reaches this |
 | `resilience.call_retries` | 2 | extra tries for a failed agent call; 0 disables |
 | `resilience.backoff_seconds` | 2 | first retry delay; doubles each retry, plus up to 50% jitter |
-| `resilience.breaker_threshold` | 3 | consecutive failures that take an agent out of the run |
+| `resilience.max_backoff_seconds` | 60 | cap on any one retry delay, `Retry-After` included |
+| `resilience.breaker_threshold` | 3 | consecutive failures that take an agent out of the run; plain failures must span two tasks |
+| `max_tasks` | 30 | largest plan accepted; a bigger one goes back to the planner |
+| `max_fix_tasks` | 10 | fix tasks per verifier round; further issues fold into the last |
 | `resilience.fallbacks` | none | `{"agent": "fallback-agent"}`; chains are followed and cycles rejected |
+
+### 19. Correctness after the independent review
+
+The review is in [FINDINGS.md](FINDINGS.md). The design changes it led to:
+
+- **Git is the source of truth for what landed.** Merge commits carry a `Relay-Task: <round>/<id>` trailer. Resume reads them, because a checkpoint can lag behind a merge and a commit cannot.
+- **A task's change must survive its wave.** Tasks in one wave are independent, so none should remove another's lines. After each wave, each merged task's added lines are looked for at the integration tip, and a task whose change is gone is redone.
+- **Errors are classified before they are retried** (retryable or not; transport or not), and the breaker counts transport failures, not hard tasks.
+- **Limits hold inside a call:** a timeout for every agent type, and the budget after every model turn.
+- **Explicit state.** Run and task states have a transition table (`internal/pipeline/state.go`). Every change goes to `events.jsonl` with run, trace and span ids, and every test fails on an illegal transition.
+- **Record and replay.** A recorded run (`-record`) holds each call's result and the git patch it made. Replay (`-replay`) needs no agents, so a real run becomes an offline regression test.
+- **Untrusted text.** Worker-written text reaches the verifier labelled as untrusted. Long diffs are shortened per file, not cut at the end. Secret values from the environment are masked in every file relay writes and every retry prompt.
 
 ## Known limitations
 
 - `{packages}` scoping understands Go. Other languages can use `{files}`, or keep gates at full scope.
-- CLI agents other than Claude Code report no cost, so they count as $0 against `budget_usd`.
+- relay has not been benchmarked against a single agent with real models. `scripts/benchmark.sh` does that.
+- CLI agents other than Claude Code report no cost, so they count as $0 against `budget_usd`. The budget can overshoot by one model turn per call in flight.
+- `run_command` is not a sandbox: it runs as you, with a scrubbed environment. CLI agents keep your full environment, because they need their own credentials.
+- Whether a real verifier resists prompt injection in agent-written code is untested; the gates on the merged result apply whatever it says.
+- On Windows, cancelling an agent does not kill its child processes.
 - `relay tune` does not suggest `by_difficulty` routes: solo baselines have no planner difficulty tags. Use `-ablate` for that.
 - The MCP server runs one relay run at a time.
 - The mining test parser understands `go test -json`. Other languages use the whole-suite `exit` parser, which is coarser.

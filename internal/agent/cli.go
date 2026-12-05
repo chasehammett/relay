@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -35,6 +36,7 @@ func (c *CLI) Run(ctx context.Context, req Request) (Result, error) {
 	if len(c.Command) == 0 {
 		return Result{}, fmt.Errorf("agent %s: empty command", c.ID)
 	}
+	parent := ctx
 	if c.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.Timeout)
@@ -66,6 +68,9 @@ func (c *CLI) Run(ctx context.Context, req Request) (Result, error) {
 	err := cmd.Run()
 	res := Result{Output: stdout.String(), Duration: time.Since(start)}
 	if err != nil {
+		if parent.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return res, fmt.Errorf("agent %s: %w after %v (process group killed): %s", c.ID, ErrTimeout, c.Timeout, Tail(stderr.String(), 2000))
+		}
 		return res, fmt.Errorf("agent %s: %w: %s", c.ID, err, Tail(stderr.String(), 2000))
 	}
 	if c.Output == OutputClaudeJSON {

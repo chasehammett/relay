@@ -19,7 +19,7 @@ import (
 
 func cmdResume(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("resume", flag.ExitOnError)
-	cfgPath := fs.String("c", "relay.json", "config file")
+	cfgPath := fs.String("c", "relay.json", "config file (default: the one the run used)")
 	dir := fs.String("C", ".", "repository the run was in")
 	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
@@ -44,6 +44,11 @@ func cmdResume(ctx context.Context, args []string) error {
 		return fmt.Errorf("run %s already passed; nothing to resume", runID)
 	}
 
+	explicit := false
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "c" })
+	if !explicit && rep.Config != "" {
+		*cfgPath = rep.Config
+	}
 	p, err := newPipeline(ctx, *cfgPath)
 	if err != nil {
 		return err

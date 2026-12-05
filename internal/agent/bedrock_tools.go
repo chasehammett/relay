@@ -36,7 +36,7 @@ func (b *Bedrock) runTool(ctx context.Context, root string, tu types.ToolUseBloc
 		}
 	}
 	if err == nil {
-		out, err = execTool(ctx, root, aws.ToString(tu.Name), in, b.AllowShell, b.CmdTimeout)
+		out, err = execTool(ctx, root, aws.ToString(tu.Name), in, b.AllowShell, b.CmdTimeout, b.ShellEnv)
 	}
 	status := types.ToolResultStatusSuccess
 	if err != nil {

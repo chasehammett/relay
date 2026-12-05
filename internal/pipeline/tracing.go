@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/chasehammett/relay/internal/agent"
+	"github.com/chasehammett/relay/internal/redact"
 	"github.com/chasehammett/relay/internal/telemetry"
 )
 
@@ -44,7 +45,7 @@ func endAgentSpan(span trace.Span, res agent.Result, err error) {
 	span.SetAttributes(telemetry.CostUSD.Float64(res.CostUSD))
 	if err != nil {
 		span.SetAttributes(telemetry.ErrorType.String("agent_error"))
-		span.SetStatus(codes.Error, firstLine(err.Error()))
+		span.SetStatus(codes.Error, redact.String(firstLine(err.Error())))
 	}
 	span.End()
 }

@@ -17,8 +17,7 @@ const Sample = `{
       "region": "us-east-1",
       "price_in_per_mtok": 1.0,
       "price_out_per_mtok": 3.0,
-      "max_turns": 60,
-      "allow_shell": true
+      "max_turns": 60
     }
   },
   "roles": {

@@ -111,7 +111,7 @@ ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SI
 
 Pressing Ctrl-C cancels `ctx`. Every command relay starts uses `exec.CommandContext` (in `internal/gates/gates.go`, `internal/agent/cli.go` and others), which kills the process when the context is cancelled, and loops check `ctx.Err()` before doing more work. One signal at the top stops agents, gates and git commands everywhere.
 
-Contexts also carry **deadlines**: `context.WithTimeout` gives every gate, every model tool command, and any CLI agent with `timeout_minutes` a time limit.
+Contexts also carry **deadlines**: `context.WithTimeout` gives every gate, every model tool command, and every agent call (`timeout_minutes`, default 30) a time limit.
 
 ## 6. Errors are values
 

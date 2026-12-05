@@ -8,7 +8,10 @@ package pipeline
 // round's tasks that have no outcome yet. From there it is the same loop as a
 // fresh run.
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // Resume continues a run whose report was checkpointed. If the run stopped
 // before a plan existed, it starts over from planning.
@@ -19,10 +22,19 @@ func (p *Pipeline) Resume(ctx context.Context, rep *Report) (*Report, error) {
 	p.goal = rep.Goal
 	rep.Passed = false
 	rep.Outcomes = dropInterrupted(rep.Outcomes) // they run again
+	if err := p.recoverLanded(ctx, rep); err != nil {
+		return rep, err
+	}
 	ctx, end := p.startWorkflow(ctx, rep)
 	defer end()
 	p.logf("resuming run %s at round %d", rep.RunID, rep.Rounds)
-	return rep, p.rounds(ctx, rep)
+	if rep.State == RunVerifying {
+		rep.State = RunInterrupted // killed mid-verification: run the round's rest again
+	}
+	p.runTo(ctx, rep, RunRunning, "resumed")
+	err := p.rounds(ctx, rep)
+	p.finish(ctx, rep, err)
+	return rep, err
 }
 
 // pendingTasks returns the current round's tasks that still need to run.
@@ -74,4 +86,27 @@ func dropInterrupted(all []Outcome) []Outcome {
 		}
 	}
 	return out
+}
+
+// recoverLanded records tasks that merged after the last checkpoint. If relay
+// was killed between a merge and the checkpoint, the report does not know the
+// task landed, and running it again would apply its change twice. The merge
+// commit's Relay-Task trailer settles it.
+func (p *Pipeline) recoverLanded(ctx context.Context, rep *Report) error {
+	landed, err := p.Repo.Landed(ctx)
+	if err != nil {
+		return err
+	}
+	has := map[string]bool{}
+	for _, o := range outcomesInRound(rep.Outcomes, rep.Rounds) {
+		has[o.Task.ID] = true
+	}
+	for _, t := range rep.RoundTasks {
+		if !has[t.ID] && landed[fmt.Sprintf("%d/%s", rep.Rounds, t.ID)] {
+			p.logf("  [%s] already merged before the interruption; not running it again", t.ID)
+			p.taskTo(ctx, rep.Rounds, t.ID, StatusMerged, "recovered from the integration branch")
+			rep.Outcomes = append(rep.Outcomes, Outcome{Task: t, Round: rep.Rounds, Status: StatusMerged, Recovered: true})
+		}
+	}
+	return nil
 }

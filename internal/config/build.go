@@ -11,12 +11,33 @@ import (
 	"github.com/chasehammett/relay/internal/agent"
 )
 
-// Build turns a spec into a live agent.
+// DefaultAgentTimeout is the limit on one agent call when timeout_minutes is not set,
+// so a hung CLI or a server that never answers cannot stall a run forever.
+const DefaultAgentTimeout = 30 * time.Minute
+
+func agentTimeout(s AgentSpec) time.Duration {
+	if s.TimeoutMinutes > 0 {
+		return time.Duration(s.TimeoutMinutes) * time.Minute
+	}
+	return DefaultAgentTimeout
+}
+
+// Build turns one agent spec into a live agent. Every agent type gets the
+// same wall-clock limit per call (timeout_minutes, default 30): CLI agents
+// enforce it on their process group, API agents through Timed.
 func Build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
+	a, err := build(ctx, name, s)
+	if err != nil || s.Type == "cli" {
+		return a, err
+	}
+	return agent.Timed{Agent: a, D: agentTimeout(s)}, nil
+}
+
+func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 	switch s.Type {
 	case "cli":
 		return &agent.CLI{ID: name, Command: s.Command, Stdin: s.Stdin, Env: s.Env, Output: s.Output,
-			Timeout: time.Duration(s.TimeoutMinutes) * time.Minute}, nil
+			Timeout: agentTimeout(s)}, nil
 	case "openai":
 		base := s.BaseURL
 		if base == "" {
@@ -34,7 +55,7 @@ func Build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 		}
 		return &agent.OpenAI{ID: name, BaseURL: base, ModelID: s.ModelID, APIKey: key, ProviderID: s.Provider,
 			Headers: s.Headers, MaxTurns: s.MaxTurns, MaxTokens: int(s.MaxTokens),
-			PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok, AllowShell: s.AllowShell}, nil
+			PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok, AllowShell: s.AllowShell, ShellEnv: s.ShellEnv}, nil
 	case "bedrock":
 		client, err := agent.NewBedrockClient(ctx, s.Region, s.Profile)
 		if err != nil {
@@ -42,7 +63,7 @@ func Build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 		}
 		return &agent.Bedrock{ID: name, ModelID: s.ModelID, Client: client, MaxTurns: s.MaxTurns,
 			MaxTokens: s.MaxTokens, PriceInMTok: s.PriceInPerMTok, PriceOutMT: s.PriceOutPerMTok,
-			AllowShell: s.AllowShell}, nil
+			AllowShell: s.AllowShell, ShellEnv: s.ShellEnv}, nil
 	}
 	return nil, fmt.Errorf("agent %s: unknown type %q", name, s.Type)
 }
@@ -61,7 +82,17 @@ type RoleAgents struct {
 
 // BuildRoles constructs each named agent once and assigns it to its roles.
 func BuildRoles(ctx context.Context, c *Config) (RoleAgents, error) {
-	b := &roleBuilder{ctx: ctx, cfg: c, built: map[string]agent.Agent{}}
+	return BuildRolesWith(ctx, c, nil)
+}
+
+// AgentFactory builds the agent for a name, given the default builder. It is
+// how relay records a run (wrap each real agent) or replays one (never build
+// the real agents at all).
+type AgentFactory func(name string, build func() (agent.Agent, error)) (agent.Agent, error)
+
+// BuildRolesWith is BuildRoles with a custom factory; nil means Build.
+func BuildRolesWith(ctx context.Context, c *Config, factory AgentFactory) (RoleAgents, error) {
+	b := &roleBuilder{ctx: ctx, cfg: c, built: map[string]agent.Agent{}, factory: factory}
 	r := RoleAgents{
 		Planner:    b.get(c.Roles.Planner),
 		Worker:     b.get(c.Roles.Worker),
@@ -80,10 +111,11 @@ func BuildRoles(ctx context.Context, c *Config) (RoleAgents, error) {
 // roleBuilder builds each named agent once, so roles that name the same
 // agent share one instance, and keeps the first error.
 type roleBuilder struct {
-	ctx   context.Context
-	cfg   *Config
-	built map[string]agent.Agent
-	err   error
+	ctx     context.Context
+	cfg     *Config
+	built   map[string]agent.Agent
+	err     error
+	factory AgentFactory
 }
 
 func (b *roleBuilder) get(name string) agent.Agent {
@@ -93,7 +125,14 @@ func (b *roleBuilder) get(name string) agent.Agent {
 	if a, ok := b.built[name]; ok {
 		return a
 	}
-	a, err := Build(b.ctx, name, b.cfg.Agents[name])
+	build := func() (agent.Agent, error) { return Build(b.ctx, name, b.cfg.Agents[name]) }
+	var a agent.Agent
+	var err error
+	if b.factory != nil {
+		a, err = b.factory(name, build)
+	} else {
+		a, err = build()
+	}
 	if err != nil {
 		b.err = err
 		return nil

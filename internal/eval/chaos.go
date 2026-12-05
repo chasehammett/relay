@@ -8,7 +8,7 @@ package eval
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/chasehammett/relay/internal/agent"
@@ -24,7 +24,7 @@ const (
 )
 
 // ErrInjected is returned by a Faulty agent when it fails on purpose.
-var ErrInjected = errors.New("injected fault: agent unavailable")
+var ErrInjected = fmt.Errorf("injected fault: %w", agent.ErrUnavailable)
 
 // Faulty wraps an agent and breaks it according to Mode. It keeps the inner
 // agent's name, so configured fallbacks for that agent still apply.

@@ -33,6 +33,10 @@ type AgentSpec struct {
 	PriceInPerMTok  float64 `json:"price_in_per_mtok,omitempty"`
 	PriceOutPerMTok float64 `json:"price_out_per_mtok,omitempty"`
 	AllowShell      bool    `json:"allow_shell,omitempty"`
+	// ShellEnv names extra environment variables run_command may see. By
+	// default it gets only PATH, HOME, locale, proxy and toolchain variables,
+	// never API keys or cloud credentials.
+	ShellEnv []string `json:"shell_env,omitempty"`
 
 	// openai: any Chat Completions server (OpenAI, OpenRouter, Groq, Ollama,
 	// vLLM, ...). model_id, max_turns, max_tokens, prices and allow_shell
@@ -76,8 +80,14 @@ type Config struct {
 	Parallel           int                  `json:"parallel"`            // workers at once
 	MaxRounds          int                  `json:"max_rounds"`          // verify -> fix -> verify cycles
 	BudgetUSD          float64              `json:"budget_usd,omitempty"`
-	Resilience         Resilience           `json:"resilience,omitempty"`
-	Routing            Routing              `json:"routing,omitempty"`
+	// MaxTasks caps the plan, so a runaway planner cannot fan out hundreds
+	// of agent runs. Default 30. A bigger plan is sent back to the planner.
+	MaxTasks int `json:"max_tasks,omitempty"`
+	// MaxFixTasks caps the fix tasks a verifier can create in one round.
+	// Default 10; the rest are folded into the last one.
+	MaxFixTasks int        `json:"max_fix_tasks,omitempty"`
+	Resilience  Resilience `json:"resilience,omitempty"`
+	Routing     Routing    `json:"routing,omitempty"`
 }
 
 // Routing decides which worker gets each task and each attempt.
@@ -108,6 +118,9 @@ type Resilience struct {
 	// BreakerThreshold is how many consecutive failures take an agent out of
 	// the rest of the run, so a dead endpoint stops costing time. Default 3.
 	BreakerThreshold int `json:"breaker_threshold,omitempty"`
+	// MaxBackoffSeconds caps any single retry delay, including one a server
+	// asks for with Retry-After. Default 60.
+	MaxBackoffSeconds float64 `json:"max_backoff_seconds,omitempty"`
 	// Fallbacks maps an agent to the agent used when it keeps failing,
 	// e.g. {"ergo": "claude"}. Chains are followed; cycles are rejected.
 	Fallbacks map[string]string `json:"fallbacks,omitempty"`
@@ -127,6 +140,14 @@ func (r Resilience) Backoff() float64 {
 		return 2
 	}
 	return r.BackoffSeconds
+}
+
+// MaxBackoff returns the cap on one retry delay, in seconds.
+func (r Resilience) MaxBackoff() float64 {
+	if r.MaxBackoffSeconds <= 0 {
+		return 60
+	}
+	return r.MaxBackoffSeconds
 }
 
 // Threshold returns the circuit-breaker threshold.
@@ -183,5 +204,11 @@ func (c *Config) defaults() {
 	}
 	if c.MaxRounds <= 0 {
 		c.MaxRounds = 2
+	}
+	if c.MaxTasks <= 0 {
+		c.MaxTasks = 30
+	}
+	if c.MaxFixTasks <= 0 {
+		c.MaxFixTasks = 10
 	}
 }

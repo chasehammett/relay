@@ -31,6 +31,8 @@ func (p *Pipeline) PlanOnly(ctx context.Context, goal string) (Plan, error) {
 			lastErr = fmt.Errorf("planner output was not valid JSON: %w", err)
 		} else if err := plan.Validate(); err != nil {
 			lastErr = fmt.Errorf("planner produced an invalid plan: %w", err)
+		} else if max := p.Cfg.MaxTasks; max > 0 && len(plan.Tasks) > max {
+			lastErr = fmt.Errorf("planner produced %d tasks; at most %d are allowed, so combine related work into fewer tasks", len(plan.Tasks), max)
 		} else {
 			return plan, nil
 		}

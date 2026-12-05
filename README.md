@@ -20,6 +20,8 @@ goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git w
                                gates + Verifier ─► pass, or fix tasks → next round
 ```
 
+**Status.** An independent review in December 2026 attacked relay as a distributed system. It caused every failure for real and mutation-tested the suite. It found two cases that reported a wrong pass and eleven other problems. All are fixed, each with a test that reproduces it. The review, the fixes and what is still open are in [docs/FINDINGS.md](docs/FINDINGS.md). relay has **not yet** been benchmarked against a single agent with real models; [`scripts/benchmark.sh`](scripts/benchmark.sh) is how that will be done.
+
 **New to relay?** Start with the guide in [`docs/learn/`](docs/learn/README.md). It goes from "what is a coding agent?" to running, changing and measuring relay, in eight short pages with exercises.
 
 ## Three things it does
@@ -33,7 +35,14 @@ Workers can be a **pool** of models:
 
 **2. Measure.** `relay mine` turns a repository's git history into tasks with hidden tests, using SWE-bench's construction and grading rules. `relay eval` runs relay, each feature switched off (ablations), single-agent baselines, and chaos scenarios on the same tasks, then reports resolve rates with confidence intervals, cost per resolved task, paired significance tests, and how often relay's own verdict was wrong.
 
-**3. Survive failures.** Every agent call has retries with exponential backoff and jitter, a configured fallback agent, and a per-agent circuit breaker. Chaos scenarios break each role on purpose and check the one invariant that matters: **a failure never turns into a reported success.**
+**3. Survive failures.** Failures are handled at several levels:
+- **Retries.** Errors are classified: a 429 or a timeout is retried with capped, jittered backoff that honours `Retry-After`; a 401 goes straight to the fallback agent.
+- **Breaker.** A per-agent circuit breaker takes a dead endpoint out of the run without punishing an agent for one hard task.
+- **Limits.** Every call has a time limit. The budget is checked on every model turn, counting calls still in flight.
+- **Crashes.** After a crash, `relay resume` reads git to see which tasks already merged, so none is applied twice.
+- **Merges.** A merge that would overwrite another task's change is caught and redone.
+
+Chaos scenarios break each role on purpose and check the one invariant that matters: **a failure never turns into a reported success.**
 
 ## See it work in a minute, no API keys
 
@@ -83,15 +92,19 @@ Then, in your repository:
 relay init                                   # writes relay.json (planner Claude Code, worker Ergo on Bedrock)
 relay doctor                                 # checks git, every agent's binary or credentials, gates, budget
 relay plan "add rate limiting to /login"     # see the plan only
-relay run  "add rate limiting to /login"     # plan, implement, verify
+relay run  "add rate limiting to /login"     # plan, implement, verify (-record calls.jsonl to keep it)
 relay view <run-id> -open                    # HTML timeline: every call, retry, fallback and gate, with cost
 relay pr   <run-id>                          # push the result and open a GitHub pull request
 ```
 
-- **Interrupted?** Ctrl-C stops cleanly (agent processes included) and checkpoints the run. `relay resume <run-id>` keeps the tasks that landed and redoes only the rest.
-- **Cost.** Bedrock and OpenAI-compatible agents are metered from token usage. Claude Code is metered too when its agent sets `"output": "claude-json"` (the default from `relay init`). `budget_usd` stops a run that would go over.
+- **Interrupted, or crashed?** Ctrl-C stops cleanly (agent processes included). A checkpoint is written after every task. `relay resume <run-id>` keeps what landed, checking git itself in case relay was killed between a merge and its checkpoint, and redoes only the rest.
+- **Cost.** Bedrock and OpenAI-compatible agents are metered from token usage and checked against `budget_usd` after every model turn. Claude Code is metered when its agent sets `"output": "claude-json"` (the default from `relay init`); other CLI agents count as $0.
+- **What happened.** `.relay/runs/<id>/` holds `events.jsonl` (every run and task state change), `ledger.jsonl` (every agent call: tokens, cost, duration) and `trace.jsonl` (OpenTelemetry spans), all joined by run, trace and span ids.
+- **Replay.** `relay run -record calls.jsonl` saves every agent call and the change it made. `relay run -replay calls.jsonl` plays the run back offline, with no agents, keys or network, so a real run becomes a regression test.
 - **Faster gates.** A gate with `"scope": "changed"` runs only on what the task touched: `{packages}` becomes the changed Go packages and `{files}` the changed files. The merged result is always checked with the full gate.
 - **Pull requests.** `relay pr` uses `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` login. A run that did not pass verification opens as a draft. [`examples/github-actions/relay-on-label.yml`](examples/github-actions/relay-on-label.yml) runs relay on any issue labelled `relay` and opens the PR.
+
+**Experimental.** The tools below work and are tested, but they are frozen until the benchmark exists, because they add surface without strengthening the central claim: `relay mcp`, `relay tune`, `relay spec` and the issue-label workflow.
 
 Use it from Claude Code, or any MCP client. relay serves three tools over stdio: `relay_plan`, `relay_run` (starts a run in the background) and `relay_status`.
 
@@ -154,7 +167,7 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
     "claude": { "type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "json", "{prompt}"],
                 "output": "claude-json" },
     "ergo":   { "type": "bedrock", "model_id": "global.amazon.ergo-1.0", "region": "us-east-1",
-                "price_in_per_mtok": 1.0, "price_out_per_mtok": 3.0, "allow_shell": true }
+                "price_in_per_mtok": 1.0, "price_out_per_mtok": 3.0, "timeout_minutes": 30 }
   },
   "roles": { "planner": "claude", "worker": "ergo", "escalation": "claude", "verifier": "claude" },
   "gates": [ { "name": "build", "run": "go build ./..." }, { "name": "test", "run": "go test ./..." } ],
@@ -167,6 +180,8 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
 - `{prompt}` must be its own argument. It is never passed through a shell.
 - Commands starting with `./` resolve against the config file's directory.
 - Bedrock uses the standard AWS credential chain.
+- Bedrock and OpenAI-compatible agents get file tools confined to their checkout (symlinks included). `"allow_shell": true` adds a `run_command` tool. It sees only PATH, HOME, locale, proxy and toolchain variables (plus any listed in `shell_env`), never your API keys. It is still not a sandbox: it runs as you, so use a container for repositories you do not trust.
+- CLI agents run as you, with your environment. Their own permission mode is their safety.
 - Full reference: [docs/DESIGN.md](docs/DESIGN.md#configuration-reference).
 
 ## Standards it follows
@@ -194,9 +209,10 @@ internal/doctor/        preflight checks behind `relay doctor`
 internal/view/          trace + ledger + report into the HTML run timeline
 internal/github/        GitHub REST client and pull request body for `relay pr`
 internal/tune/          routing advice from solo baselines
-docs/                   learn/ (start here), DESIGN.md, EVALUATION.md, RESILIENCE.md
+internal/redact/        masks secret values before anything is written or sent
+docs/                   learn/ (start here), DESIGN.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
 examples/               keyless demos, configs in examples/configs/, a GitHub Actions workflow
-scripts/                validate_agentspec.py (Oracle's SDK on the export), check_docs.py
+scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, check_docs.py
 ```
 
 `internal/pipeline/doc.go` and `internal/eval/doc.go` map each file to its stage.
@@ -215,26 +231,26 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 109 tests, all run under the race detector. Coverage is 72–98% per internal package. The CLI is tested end to end by building the binary and running it.
+There are 141 tests, all run under the race detector. Coverage is 59–98% per internal package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.
 - **OpenAI adapter and GitHub client:** tested against fake servers that speak the real wire formats.
 - **MCP server:** tested in memory and over stdio against the built binary, with the official Go SDK client.
-- **Interruption:** a binary test sends Ctrl-C mid-run, then resumes and checks only unfinished work is redone.
+- **Interruption and crashes:** a binary test sends Ctrl-C mid-run and resumes; another simulates a kill between a merge and its checkpoint and checks the task is not applied twice.
+- **State machine:** every pipeline test fails on an illegal run or task state transition.
+- **Mutation testing:** 36 deliberate breaks of the orchestration logic, one at a time; the suite catches 35, and the last is provably equivalent. See [docs/FINDINGS.md](docs/FINDINGS.md#mutation-testing).
 
-The tests caught five real bugs, all now fixed and covered by regression tests:
-- relay reported success when a planned task never landed;
-- relay accepted an agent that "succeeded" without changing anything;
-- parallel workers occasionally failed to start, because concurrent `git worktree` calls collided on git's lock files;
-- a task cut off by Ctrl-C was recorded as failed, so resume would have skipped it;
-- cancelling a CLI agent left its child processes holding the output pipe, which hung shutdown for seconds. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
+Bugs found and fixed:
+- **During development:** relay accepted a "success" that changed nothing; parallel `git worktree` calls collided on git's lock files; a task cut off by Ctrl-C was recorded as failed; a cancelled CLI agent's children held its output pipe open. See [docs/DESIGN.md](docs/DESIGN.md#bugs-the-evaluation-found).
+- **By the independent review:** a merge conflict that silently overwrote another task's change; a crash between a merge and its checkpoint that made resume apply a task twice; time limits, budgets and backoff that did not hold; a sandbox escape through symlinks; secrets in logs. Each now has a test that reproduces it. See [docs/FINDINGS.md](docs/FINDINGS.md).
 
 ## Docs
 
 - [DESIGN.md](docs/DESIGN.md): architecture and the reasoning behind each decision
 - [EVALUATION.md](docs/EVALUATION.md): how tasks are mined and graded, and how to read the report
 - [RESILIENCE.md](docs/RESILIENCE.md): failure handling, chaos scenarios and the safety invariant
+- [FINDINGS.md](docs/FINDINGS.md): the independent review, every finding, its fix and its test
 
 ## License
 

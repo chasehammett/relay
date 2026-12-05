@@ -21,9 +21,9 @@ attempt 1 ───────────────────────�
 
 **Infrastructure failures** (crash, timeout, HTTP 429 or 5xx) happen at the **call** level, inside `call` in `internal/pipeline/resilience.go`:
 
-1. **Retry** the same agent, waiting longer each time: first `backoff_seconds`, then double, plus a random amount of extra wait (jitter) so parallel workers don't retry in lockstep.
-2. **Fall back** to the agent's configured backup when retries run out.
-3. **Trip the circuit breaker** after several failures in a row: that agent is skipped for the rest of the run, so relay stops waiting on a dead service.
+1. **Retry** the same agent, but only if retrying can help: a 429 or a timeout can clear up, but a wrong API key fails the same way every time. Each wait is longer than the last: first `backoff_seconds`, then double, plus a random amount of extra wait (jitter) so parallel workers don't retry in lockstep. If the server says how long to wait (`Retry-After`), relay waits that long. No wait is longer than a minute.
+2. **Fall back** to the agent's configured backup when retries run out, or at once for an error a retry cannot fix.
+3. **Trip the circuit breaker** after several failures in a row: that agent is skipped for the rest of the run, so relay stops waiting on a dead service. Failing one hard task many times does not count. The agent has to fail on two different tasks, or the service itself has to fail (a timeout, a 5xx).
 
 **Quality failures** (the agent answered, but the gates failed) happen at the **attempt** level, in `attempts` in `internal/pipeline/workers.go`. The gate output goes to the next attempt, so the agent fixes forward. After `max_attempts`, the task goes to the escalation agent.
 

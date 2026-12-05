@@ -11,14 +11,53 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 )
 
 // Request is one unit of work handed to an agent.
 type Request struct {
 	Role   string // planner, worker, escalation, verifier
+	Task   string // the task ID, when the call is for one
 	Prompt string
 	Dir    string // working directory the agent may read and edit
+	// Spend, if set, is called by agents that run several model turns per
+	// call (Bedrock, OpenAI-compatible) with the call's cost so far, after
+	// every turn. A non-nil error stops the call there; the agent returns it
+	// wrapped. This is how a budget holds inside a long tool loop.
+	Spend func(costUSD float64) error
+}
+
+// Timed limits every call to an agent to D. A call that hits the limit fails
+// with an error that wraps ErrTimeout (a transport failure).
+type Timed struct {
+	Agent
+	D time.Duration
+}
+
+func (t Timed) Run(ctx context.Context, req Request) (Result, error) {
+	cctx, cancel := context.WithTimeout(ctx, t.D)
+	defer cancel()
+	res, err := t.Agent.Run(cctx, req)
+	if err != nil && ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("agent %s: %w after %v", t.Name(), ErrTimeout, t.D)
+	}
+	return res, err
+}
+
+// Provider and Model pass through, so traces still describe the model.
+func (t Timed) Provider() string {
+	if d, ok := t.Agent.(Describer); ok {
+		return d.Provider()
+	}
+	return ""
+}
+func (t Timed) Model() string {
+	if d, ok := t.Agent.(Describer); ok {
+		return d.Model()
+	}
+	return ""
 }
 
 // Result is what came back. Token and cost fields are best effort:

@@ -30,7 +30,8 @@ type Bedrock struct {
 	PriceInMTok float64 // USD per million input tokens
 	PriceOutMT  float64 // USD per million output tokens
 	CmdTimeout  time.Duration
-	AllowShell  bool // run_command is only offered when true
+	ShellEnv    []string // extra variables run_command may see
+	AllowShell  bool     // run_command is only offered when true
 }
 
 // NewBedrockClient builds a real client from the standard AWS credential chain.
@@ -42,6 +43,10 @@ func NewBedrockClient(ctx context.Context, region, profile string) (*bedrockrunt
 	if profile != "" {
 		opts = append(opts, awscfg.WithSharedConfigProfile(profile))
 	}
+	// One attempt per SDK call: relay's own retry policy (classified errors,
+	// Retry-After, capped backoff, fallbacks, breaker) is the only one, so
+	// retries do not multiply (3 SDK attempts x 3 relay tries = 9 calls).
+	opts = append(opts, awscfg.WithRetryMaxAttempts(1))
 	cfg, err := awscfg.LoadDefaultConfig(ctx, opts...)
 	if err != nil {
 		return nil, err
@@ -86,12 +91,16 @@ func (b *Bedrock) Run(ctx context.Context, req Request) (Result, error) {
 			InferenceConfig: &types.InferenceConfiguration{MaxTokens: aws.Int32(maxTok)},
 		})
 		if err != nil {
-			res.Duration = time.Since(start)
-			return res, fmt.Errorf("agent %s: converse: %w", b.ID, err)
+			return b.finish(res, start), fmt.Errorf("agent %s: converse: %w", b.ID, err)
 		}
 		if out.Usage != nil {
 			res.InputTokens += int64(aws.ToInt32(out.Usage.InputTokens))
 			res.OutputTokens += int64(aws.ToInt32(out.Usage.OutputTokens))
+		}
+		if req.Spend != nil {
+			if err := req.Spend(b.finish(res, start).CostUSD); err != nil {
+				return b.finish(res, start), fmt.Errorf("agent %s: stopped after turn %d: %w", b.ID, turn+1, err)
+			}
 		}
 		msgOut, ok := out.Output.(*types.ConverseOutputMemberMessage)
 		if !ok {

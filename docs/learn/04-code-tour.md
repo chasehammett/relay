@@ -67,7 +67,7 @@ When you're lost, find your place in this tree.
 - `agent.go` defines the `Agent` interface (`Name`, `Run`) and the `Request` and `Result` types. `Func` turns a plain function into an agent, which is how the tests build fake agents in one line.
 - `cli.go` runs any command. `{prompt}` is replaced with the prompt only when it is a whole argument on its own, so prompt text can never be run as shell code.
 - `bedrock.go` and `openai.go` drive raw models through a **tool loop**: send the prompt, the model asks to call a tool, relay runs it, sends back the result, and repeats until the model stops asking.
-- `tools.go` holds those tools (`list_files`, `read_file`, `write_file`, and the opt-in `run_command`), all confined to the task's folder by `safePath`.
+- `tools.go` holds those tools (`list_files`, `read_file`, `write_file`, and the opt-in `run_command`), all confined to the task's folder by `safePath`, which also refuses symlinks that point out of it.
 
 ### `internal/pipeline`: the orchestrator
 

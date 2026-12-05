@@ -34,7 +34,8 @@ type ResilienceStats struct {
 
 type resilienceState struct {
 	mu          sync.Mutex
-	consecutive map[string]int // agent -> consecutive failures
+	consecutive map[string]int             // agent -> consecutive counted failures
+	streakTasks map[string]map[string]bool // agent -> tasks in the current streak
 	open        map[string]bool
 	stats       ResilienceStats
 }
@@ -49,17 +50,30 @@ func (s *resilienceState) success(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.consecutive, name)
+	delete(s.streakTasks, name)
 }
 
 // failure records a failed call and reports whether it tripped the breaker.
-func (s *resilienceState) failure(name string, threshold int) bool {
+//
+// The breaker exists to stop calling a dead endpoint, not to punish an agent
+// for a hard task. So a transport failure (timeout, 5xx, throttling,
+// connection error, crash) always counts, but a plain failure, such as a CLI
+// agent exiting 1, trips the breaker only when the streak spans at least two
+// different tasks: an agent that is really broken fails on everything, while
+// one task it cannot do should not take it out of the rest of the run.
+func (s *resilienceState) failure(name, task string, err error, threshold int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.consecutive == nil {
-		s.consecutive, s.open = map[string]int{}, map[string]bool{}
+		s.consecutive, s.open, s.streakTasks = map[string]int{}, map[string]bool{}, map[string]map[string]bool{}
 	}
 	s.consecutive[name]++
-	if s.consecutive[name] >= threshold && !s.open[name] {
+	if s.streakTasks[name] == nil {
+		s.streakTasks[name] = map[string]bool{}
+	}
+	s.streakTasks[name][task] = true
+	broken := agent.Transport(err) || len(s.streakTasks[name]) >= 2
+	if s.consecutive[name] >= threshold && broken && !s.open[name] {
 		s.open[name] = true
 		s.stats.BreakerTrips++
 		s.stats.AgentsTripped = append(s.stats.AgentsTripped, name)
@@ -112,7 +126,7 @@ func (p *Pipeline) call(ctx context.Context, a agent.Agent, role, task string, a
 		for try := 0; try <= retries; try++ {
 			if try > 0 {
 				p.resilience.count(func(s *ResilienceStats) { s.CallRetries++ })
-				if err := p.wait(ctx, p.backoff(try)); err != nil {
+				if err := p.wait(ctx, p.retryDelay(try, lastErr)); err != nil {
 					return agent.Result{}, err
 				}
 			}
@@ -126,8 +140,14 @@ func (p *Pipeline) call(ctx context.Context, a agent.Agent, role, task string, a
 				return res, err
 			}
 			lastErr = err
-			if p.resilience.failure(ag.Name(), threshold) {
+			if p.resilience.failure(ag.Name(), task, err, threshold) {
 				p.logf("  [%s] %s failed %d times in a row; taking it out of this run", label(role, task), ag.Name(), threshold)
+				break
+			}
+			if !agent.Retryable(err) {
+				// A 401, a 400 or a validation error fails the same way
+				// every time: go straight to the fallback, if any.
+				p.logf("  [%s] %s: not retryable: %s", label(role, task), ag.Name(), firstLine(err.Error()))
 				break
 			}
 		}
@@ -151,11 +171,28 @@ func (p *Pipeline) chain(a agent.Agent) []agent.Agent {
 }
 
 // backoff doubles from the configured base, with up to 50% jitter so parallel
-// workers retrying the same endpoint do not all hit it at once.
+// workers retrying the same endpoint do not all hit it at once. No single
+// delay exceeds max_backoff_seconds (default 60).
 func (p *Pipeline) backoff(try int) time.Duration {
 	base := time.Duration(p.Cfg.Resilience.Backoff() * float64(time.Second))
-	d := base << (try - 1)
-	return d + time.Duration(rand.Int64N(int64(d)/2+1))
+	ceiling := time.Duration(p.Cfg.Resilience.MaxBackoff() * float64(time.Second))
+	d := base
+	for i := 1; i < try && d < ceiling; i++ { // doubling without overflow
+		d *= 2
+	}
+	d += time.Duration(rand.Int64N(int64(d)/2 + 1))
+	return min(d, ceiling)
+}
+
+// retryDelay is the backoff, or longer if the server asked for it with
+// Retry-After, never more than max_backoff_seconds.
+func (p *Pipeline) retryDelay(try int, lastErr error) time.Duration {
+	d := p.backoff(try)
+	ceiling := time.Duration(p.Cfg.Resilience.MaxBackoff() * float64(time.Second))
+	if ra := agent.RetryAfter(lastErr); ra > d {
+		d = min(ra, ceiling)
+	}
+	return d
 }
 
 func (p *Pipeline) wait(ctx context.Context, d time.Duration) error {

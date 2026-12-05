@@ -19,6 +19,7 @@ Run the pipeline:
   relay init   [-c relay.json]                            write a starter config
   relay plan   [-c relay.json] [-C dir] "goal"            print the plan only
   relay run    [-c relay.json] [-C dir] "goal"            plan, implement, verify
+               [-record calls.jsonl] [-replay calls.jsonl]  save every agent call, or replay a saved run offline
   relay resume [-c relay.json] [-C dir] <run-id>          continue an interrupted run
   relay doctor [-c relay.json] [-C dir]                   check agents, credentials and gates first
   relay view   [-C dir] [-open] <run-id>                  the run as an HTML timeline

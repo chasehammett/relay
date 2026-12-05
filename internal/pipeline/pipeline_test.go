@@ -111,8 +111,13 @@ func setup(t *testing.T, cfg *config.Config, planner, wk, esc, verifier agent.Ag
 		cfg.MaxRounds = 2
 	}
 	noSleep := func(context.Context, time.Duration) error { return nil }
+	// Every pipeline test also checks the state machine: any illegal
+	// transition fails the test.
+	invalid := func(e Event) {
+		t.Errorf("illegal %s transition %q -> %q (task %s, round %d)", e.Kind, e.From, e.To, e.Task, e.Round)
+	}
 	return fixture{dir, &Pipeline{Cfg: cfg, Planner: planner, Worker: wk, Escalation: esc, Verifier: verifier,
-		Repo: repo, Ledger: led, Sleep: noSleep}}
+		Repo: repo, Ledger: led, Sleep: noSleep, OnInvalidTransition: invalid}}
 }
 
 func branchFile(t *testing.T, dir, branch, file string) string {

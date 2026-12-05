@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/chasehammett/relay/internal/agent"
 	"github.com/chasehammett/relay/internal/config"
 	"github.com/chasehammett/relay/internal/ledger"
 	"github.com/chasehammett/relay/internal/pipeline"
@@ -27,6 +28,8 @@ func cmdRun(ctx context.Context, mode string, args []string) error {
 	cfgPath := fs.String("c", "relay.json", "config file")
 	dir := fs.String("C", ".", "repository to work in")
 	goalFile := fs.String("goal-file", "", "read the goal from a file")
+	fs.StringVar(&fixtureMode.record, "record", "", "record every agent call (and the change it made) to this file")
+	fs.StringVar(&fixtureMode.replay, "replay", "", "replay agent calls from a recording instead of calling the agents")
 	_ = fs.Parse(args)
 
 	goal, err := readGoal(fs.Args(), *goalFile)
@@ -42,6 +45,7 @@ func cmdRun(ctx context.Context, mode string, args []string) error {
 		return err
 	}
 	defer run.close()
+	defer fixtureMode.close()
 
 	if mode == "plan" {
 		plan, err := p.PlanOnly(ctx, goal)
@@ -98,11 +102,16 @@ func newPipeline(ctx context.Context, cfgPath string) (*pipeline.Pipeline, error
 	if err != nil {
 		return nil, err
 	}
-	roles, err := config.BuildRoles(ctx, cfg)
+	factory, err := fixtureMode.factory()
 	if err != nil {
 		return nil, err
 	}
-	return &pipeline.Pipeline{Cfg: cfg, Log: os.Stderr, Planner: roles.Planner, Worker: roles.Worker,
+	roles, err := config.BuildRolesWith(ctx, cfg, factory)
+	if err != nil {
+		return nil, err
+	}
+	abs, _ := filepath.Abs(cfgPath)
+	return &pipeline.Pipeline{Cfg: cfg, Log: os.Stderr, ConfigPath: abs, Planner: roles.Planner, Worker: roles.Worker,
 		Escalation: roles.Escalation, Verifier: roles.Verifier, Fallbacks: roles.Fallbacks,
 		Pool: roles.Pool, Routes: roles.Routes}, nil
 }
@@ -152,6 +161,17 @@ func attachRun(ctx context.Context, p *pipeline.Pipeline, repo *workspace.Repo) 
 		return fail(err)
 	}
 	run.closers = append(run.closers, func() error { return shutdown(context.Background()) })
+	events, err := os.OpenFile(filepath.Join(repo.RunDir(), "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return fail(err)
+	}
+	run.closers = append(run.closers, events.Close)
+	enc := json.NewEncoder(events)
+	p.OnEvent = func(e pipeline.Event) {
+		if err := enc.Encode(e); err != nil {
+			fmt.Fprintln(os.Stderr, "relay: events:", err)
+		}
+	}
 	reportPath := filepath.Join(repo.RunDir(), "report.json")
 	p.OnCheckpoint = func(rep *pipeline.Report) {
 		if err := writeJSONAtomic(reportPath, rep); err != nil {
@@ -207,4 +227,58 @@ func printSummary(ctx context.Context, repo *workspace.Repo, rep *pipeline.Repor
 	fmt.Printf("merge:   git merge %s\n", rep.Integration)
 	fmt.Printf("details: %s (report.json, ledger.jsonl, trace.jsonl)\n", repo.RunDir())
 	fmt.Printf("next:    relay view %s -open   |   relay pr %s\n", rep.RunID, rep.RunID)
+}
+
+// fixtureFlags is set by run's -record and -replay flags.
+type fixtureFlags struct {
+	record, replay string
+	fixture        *agent.FixtureFile
+}
+
+var fixtureMode fixtureFlags
+
+// factory returns the agent factory for the current mode, or nil for a
+// normal run. Recording wraps each real agent; replaying never builds them,
+// so a recorded run replays with no credentials and no network.
+func (m *fixtureFlags) factory() (config.AgentFactory, error) {
+	switch {
+	case m.record != "" && m.replay != "":
+		return nil, errors.New("use -record or -replay, not both")
+	case m.record != "":
+		fx, err := agent.CreateFixture(m.record)
+		if err != nil {
+			return nil, err
+		}
+		m.fixture = fx
+		return func(name string, build func() (agent.Agent, error)) (agent.Agent, error) {
+			a, err := build()
+			if err != nil {
+				return nil, err
+			}
+			return agent.Recorder{Agent: a, Fixture: fx}, nil
+		}, nil
+	case m.replay != "":
+		fx, err := agent.OpenFixture(m.replay)
+		if err != nil {
+			return nil, err
+		}
+		m.fixture = fx
+		return func(name string, _ func() (agent.Agent, error)) (agent.Agent, error) {
+			return agent.Replay{ID: name, Fixture: fx}, nil
+		}, nil
+	}
+	return nil, nil
+}
+
+// close finishes a recording and reports replay divergence.
+func (m *fixtureFlags) close() {
+	if m.fixture == nil {
+		return
+	}
+	if m.replay != "" {
+		for _, u := range m.fixture.Unused() {
+			fmt.Fprintln(os.Stderr, "relay: replay: recorded call never made:", u)
+		}
+	}
+	_ = m.fixture.Close()
 }

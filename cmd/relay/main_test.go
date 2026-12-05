@@ -192,7 +192,7 @@ echo '{"pass":true,"summary":"ok","issues":[]}'
 	}
 	id := regexp.MustCompile(`relay resume (\S+)`).FindStringSubmatch(string(out))[1]
 
-	out, err = exec.Command(bin, "resume", "-c", cfg, "-C", repo, id).CombinedOutput()
+	out, err = exec.Command(bin, "resume", "-C", repo, id).CombinedOutput() // finds the config itself
 	if err != nil || !strings.Contains(string(out), "passed=true") {
 		t.Fatalf("resume: %v\n%s", err, out)
 	}
@@ -307,5 +307,139 @@ func TestTuneCommand(t *testing.T) {
 	os.WriteFile(cfg, []byte(`{"agents":{"strong":{"type":"cli","command":["./s.sh","{prompt}"]}},"roles":{"planner":"strong","worker":"strong","verifier":"strong"}}`), 0o644)
 	if out, err := exec.Command(bin, "tune", "-results", results, "-c", cfg, "-o", tuned+"2").CombinedOutput(); err == nil || !strings.Contains(string(out), `"cheap"`) {
 		t.Fatalf("missing agent should fail: %v %s", err, out)
+	}
+}
+
+// Review finding: a secret a worker printed landed in ledger.jsonl and
+// trace.jsonl (and the next prompt). Run the real binary with a token in its
+// environment and a worker that leaks it, then search every file relay wrote.
+func TestSecretsAreRedactedFromRunFiles(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	repo, _ := mcpRepo(t)
+	writeExec(t, filepath.Join(tmp, "leak.sh"), "#!/bin/sh\necho \"debug: token is $GITHUB_TOKEN\" >&2\nexit 1\n")
+	cfg := filepath.Join(tmp, "leak.json")
+	b, _ := os.ReadFile(filepath.Join(repo, "relay.json"))
+	var c map[string]any
+	json.Unmarshal(b, &c)
+	c["agents"].(map[string]any)["w"] = map[string]any{"type": "cli", "command": []string{filepath.Join(tmp, "leak.sh"), "{prompt}"}}
+	c["max_rounds"] = 1
+	b, _ = json.Marshal(c)
+	os.WriteFile(cfg, b, 0o644)
+	const secret = "ghp_FAKE_SECRET_1234567890"
+	cmd := exec.Command(bin, "run", "-c", cfg, "-C", repo, "add a.txt")
+	cmd.Env = append(os.Environ(), "GITHUB_TOKEN="+secret)
+	out, _ := cmd.CombinedOutput()
+	if strings.Contains(string(out), secret) {
+		t.Errorf("terminal output contains the secret")
+	}
+	if !strings.Contains(string(out), "[REDACTED]") {
+		t.Errorf("expected the leaked value to show as [REDACTED]:\n%s", out)
+	}
+	filepath.WalkDir(filepath.Join(repo, ".relay", "runs"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || strings.Contains(p, string(filepath.Separator)+"wt"+string(filepath.Separator)) {
+			return nil
+		}
+		if data, _ := os.ReadFile(p); strings.Contains(string(data), secret) {
+			t.Errorf("%s contains the secret", p)
+		}
+		return nil
+	})
+}
+
+// One run can be rebuilt from its files: events, ledger lines and trace spans
+// share the run ID and trace ID, and each ledger line names its own span.
+func TestRunFilesShareIDs(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	repo, release := mcpRepo(t)
+	os.WriteFile(release, nil, 0o644)
+	out, err := exec.Command(bin, "run", "-c", filepath.Join(repo, "relay.json"), "-C", repo, "add a.txt").CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	runs, _ := os.ReadDir(filepath.Join(repo, ".relay", "runs"))
+	dir := filepath.Join(repo, ".relay", "runs", runs[0].Name())
+	lines := func(name string) []map[string]any {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []map[string]any
+		dec := json.NewDecoder(strings.NewReader(string(b)))
+		for {
+			var m map[string]any
+			if dec.Decode(&m) != nil {
+				return out
+			}
+			out = append(out, m)
+		}
+	}
+	spans := map[string]string{} // span id -> trace id
+	for _, s := range lines("trace.jsonl") {
+		sc := s["SpanContext"].(map[string]any)
+		spans[sc["SpanID"].(string)] = sc["TraceID"].(string)
+	}
+	var traceID string
+	for _, e := range lines("events.jsonl") {
+		if e["run_id"] != runs[0].Name() || e["trace_id"] == "" {
+			t.Fatalf("event missing ids: %v", e)
+		}
+		traceID = e["trace_id"].(string)
+	}
+	for _, e := range lines("ledger.jsonl") {
+		span, _ := e["span_id"].(string)
+		if e["run_id"] != runs[0].Name() || e["trace_id"] != traceID || spans[span] != traceID {
+			t.Fatalf("ledger line does not join to its span: %v", e)
+		}
+	}
+	last := lines("events.jsonl")
+	if final := last[len(last)-1]; final["kind"] != "run" || final["to"] != "passed" {
+		t.Fatalf("last event %v", final)
+	}
+}
+
+// A run recorded once replays offline with no agents at all: the scripts are
+// deleted before the replay, yet the replay plans, merges the same change,
+// and passes.
+func TestRecordThenReplay(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	repo, release := mcpRepo(t)
+	os.WriteFile(release, nil, 0o644)
+	cfg := filepath.Join(repo, "relay.json")
+	fixture := filepath.Join(tmp, "calls.jsonl")
+	idRe := regexp.MustCompile(`run (\d{8}-\d{6}-[0-9a-f]+):`)
+
+	out, err := exec.Command(bin, "run", "-c", cfg, "-C", repo, "-record", fixture, "add a.txt").CombinedOutput()
+	if err != nil {
+		t.Fatalf("record: %v\n%s", err, out)
+	}
+	first := idRe.FindStringSubmatch(string(out))[1]
+
+	// No agent can run any more.
+	for _, s := range []string{"p.sh", "w.sh", "v.sh"} {
+		os.Remove(filepath.Join(filepath.Dir(repo), s))
+	}
+	out, err = exec.Command(bin, "run", "-c", cfg, "-C", repo, "-replay", fixture, "add a.txt").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "passed=true") || strings.Contains(string(out), "never made") {
+		t.Fatalf("replay: %v\n%s", err, out)
+	}
+	second := idRe.FindStringSubmatch(string(out))[1]
+	show := func(id string) string {
+		b, _ := exec.Command("git", "-C", repo, "show", "relay/"+id+"/integration:a.txt").Output()
+		return string(b)
+	}
+	if show(first) == "" || show(first) != show(second) {
+		t.Fatalf("replayed change differs: %q vs %q", show(first), show(second))
 	}
 }

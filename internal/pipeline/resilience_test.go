@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -15,12 +14,13 @@ import (
 // Each test takes one agent down on purpose and checks two things: what
 // relay recovered, and that it never reported a pass it had not earned.
 
-var errDown = errors.New("503 service unavailable")
+var errDown error = &agent.HTTPError{Status: 503, URL: "http://model.test", Body: "service unavailable"}
 
 // counting wraps an agent and fails its first n calls (n < 0: every call).
 type counting struct {
 	inner agent.Agent
 	fail  int
+	err   error // what a failing call returns; errDown if nil
 	mu    sync.Mutex
 	calls int
 }
@@ -32,6 +32,9 @@ func (c *counting) Run(ctx context.Context, r agent.Request) (agent.Result, erro
 	n := c.calls
 	c.mu.Unlock()
 	if c.fail < 0 || n <= c.fail {
+		if c.err != nil {
+			return agent.Result{}, c.err
+		}
 		return agent.Result{}, errDown
 	}
 	return c.inner.Run(ctx, r)

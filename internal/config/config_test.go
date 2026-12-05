@@ -138,19 +138,19 @@ func TestOpenAIAgents(t *testing.T) {
 	}
 	t.Setenv("OPENAI_API_KEY", "sk-1")
 	a, err := Build(context.Background(), "a", c.Agents["a"])
-	if err != nil || a.(*agent.OpenAI).APIKey != "sk-1" || a.(*agent.OpenAI).BaseURL != DefaultOpenAIURL {
+	if err != nil || a.(agent.Timed).Agent.(*agent.OpenAI).APIKey != "sk-1" || a.(agent.Timed).Agent.(*agent.OpenAI).BaseURL != DefaultOpenAIURL {
 		t.Fatalf("%+v %v", a, err)
 	}
 	// A local server needs no key.
 	c, _ = Load(write(t, cfg(`{"type":"openai","model_id":"qwen","base_url":"http://localhost:11434/v1","provider":"ollama"}`)))
 	a, err = Build(context.Background(), "a", c.Agents["a"])
-	if err != nil || a.(*agent.OpenAI).APIKey != "" || a.(agent.Describer).Provider() != "ollama" {
+	if err != nil || a.(agent.Timed).Agent.(*agent.OpenAI).APIKey != "" || a.(agent.Describer).Provider() != "ollama" {
 		t.Fatalf("local: %+v %v", a, err)
 	}
 	// A custom key variable is honoured.
 	t.Setenv("GROQ_KEY", "gk")
 	c, _ = Load(write(t, cfg(`{"type":"openai","model_id":"m","base_url":"https://api.groq.com/openai/v1","api_key_env":"GROQ_KEY"}`)))
-	if a, _ := Build(context.Background(), "a", c.Agents["a"]); a.(*agent.OpenAI).APIKey != "gk" {
+	if a, _ := Build(context.Background(), "a", c.Agents["a"]); a.(agent.Timed).Agent.(*agent.OpenAI).APIKey != "gk" {
 		t.Fatal("api_key_env ignored")
 	}
 }

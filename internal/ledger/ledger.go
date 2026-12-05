@@ -12,8 +12,13 @@ import (
 	"time"
 )
 
+// Entry is one agent call. RunID, TraceID and SpanID join it to the run's
+// events and to its invoke_agent span in the trace.
 type Entry struct {
 	Time       time.Time `json:"time"`
+	RunID      string    `json:"run_id,omitempty"`
+	TraceID    string    `json:"trace_id,omitempty"`
+	SpanID     string    `json:"span_id,omitempty"`
 	Role       string    `json:"role"`
 	Agent      string    `json:"agent"`
 	Task       string    `json:"task,omitempty"`

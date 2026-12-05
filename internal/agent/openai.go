@@ -35,6 +35,7 @@ type OpenAI struct {
 	PriceOutMTok float64
 	AllowShell   bool
 	CmdTimeout   time.Duration
+	ShellEnv     []string // extra variables run_command may see
 }
 
 func (o *OpenAI) Name() string { return o.ID }
@@ -110,7 +111,7 @@ func (o *OpenAI) Run(ctx context.Context, req Request) (Result, error) {
 	var res Result
 	finish := func(err error) (Result, error) {
 		res.Duration = time.Since(start)
-		res.CostUSD = float64(res.InputTokens)*o.PriceInMTok/1e6 + float64(res.OutputTokens)*o.PriceOutMTok/1e6
+		res.CostUSD = o.cost(res)
 		return res, err
 	}
 	maxTurns := o.MaxTurns
@@ -129,6 +130,11 @@ func (o *OpenAI) Run(ctx context.Context, req Request) (Result, error) {
 		}
 		res.InputTokens += resp.Usage.PromptTokens
 		res.OutputTokens += resp.Usage.CompletionTokens
+		if req.Spend != nil {
+			if err := req.Spend(o.cost(res)); err != nil {
+				return finish(fmt.Errorf("agent %s: stopped after turn %d: %w", o.ID, turn+1, err))
+			}
+		}
 		if len(resp.Choices) == 0 {
 			return finish(fmt.Errorf("agent %s: response had no choices", o.ID))
 		}
@@ -155,7 +161,7 @@ func (o *OpenAI) runTool(ctx context.Context, dir string, call chatToolCall) str
 			return "error: arguments are not valid JSON: " + err.Error()
 		}
 	}
-	out, err := execTool(ctx, dir, call.Function.Name, in, o.AllowShell, o.CmdTimeout)
+	out, err := execTool(ctx, dir, call.Function.Name, in, o.AllowShell, o.CmdTimeout, o.ShellEnv)
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -193,11 +199,15 @@ func (o *OpenAI) complete(ctx context.Context, body chatRequest) (*chatResponse,
 		return nil, err
 	}
 	if hresp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("HTTP %d from %s: %s", hresp.StatusCode, url, Tail(string(raw), 500))
+		return nil, newHTTPError(hresp, url, string(raw))
 	}
 	var out chatResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 	return &out, nil
+}
+
+func (o *OpenAI) cost(r Result) float64 {
+	return float64(r.InputTokens)*o.PriceInMTok/1e6 + float64(r.OutputTokens)*o.PriceOutMTok/1e6
 }

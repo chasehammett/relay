@@ -63,7 +63,7 @@ round 1: running gates on merged result
 round 1: verifying with verifier
 round 1: verifier pass=true gates=true unlanded tasks=0: hello.sh and its test are in place and passing
 ```
-Back in `Run`. The gates run again, this time on everything merged together, and then `verify` (`verifier.go`) shows the verifier the goal, the plan with each task's outcome, the gate results and the diff (up to 80 KB). All four pass conditions hold, so the run passes.
+Back in `Run`. The gates run again, this time on everything merged together, and then `verify` (`verifier.go`) shows the verifier the goal, the plan with each task's outcome, the gate results and the diff. A diff over 80 KB is shortened fairly: every changed file is listed and gets a share of the space, so one huge file cannot hide the others. All four pass conditions hold, so the run passes.
 
 ```
 run 20261202-195931-2b95f8: passed=true gates=true rounds=1
