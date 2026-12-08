@@ -6,11 +6,11 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: staticcheck, errcheck, govulncheck, complexity budget, doc references
@@ -19,11 +19,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Oracle Agent Spec SDK (independent check of relay spec)
@@ -46,4 +46,7 @@ jobs:
       - name: demo - one relay run
         run: ./examples/script-agents/demo.sh
       - name: demo - mine, eval, chaos
-        run: ./examples/eval-demo/demo.sh | tee /tmp/report.md && grep -q "Invariant PASS" /tmp/report.md && grep -q "oracle-gold: 3/3 resolved (must be 100%) PASS" /tmp/report.md
+        run: |
+          ./examples/eval-demo/demo.sh | tee /tmp/report.md
+          grep -q "Invariant PASS" /tmp/report.md
+          grep -q "oracle-gold: 3/3 resolved (must be 100%) PASS" /tmp/report.md
