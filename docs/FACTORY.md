@@ -1,0 +1,185 @@
+# The software factory
+
+`relay run` takes one goal through one pipeline. The factory sits on top of it. It takes a queue of **work items** through a **blueprint** of **stations**. Each station has its own role and model, and every station has a limit on how much work it holds at once. When a station rejects an item, the item goes back for rework, and the rework can go to a stronger model. One `relay serve` runs the line and a web control panel. It can run on a laptop, on your own GPU box, or on a rented VPS.
+
+![The line: stations as columns, work items as cards](img/factory-line.png)
+
+## Run the demo (no GPU, no keys)
+
+```sh
+go build -o bin/relay ./cmd/relay
+RELAY=$PWD/bin/relay sh examples/factory-demo/demo.sh   # opens http://127.0.0.1:7070
+```
+
+The demo makes a scratch repository and queues two items. It serves a line of eight stations, all played by [`examples/factory-demo/station.sh`](../examples/factory-demo/station.sh). The `build` station is the real relay pipeline: plan, worker in a worktree, merge, verify. The reviewer fails every item's first build once, so you can watch the rework. The item goes back to `build`, and the cascade gives the second attempt to `local-big`.
+
+## Concepts
+
+| Word | In relay | Where |
+| --- | --- | --- |
+| Work item | One feature, bug or chore, with its history, documents and branch | `Item` in `item.go` |
+| Blueprint | The ordered stations in `relay.json` under `factory` | `Factory` in `internal/config/factory.go` |
+| Station | One step: `agent`, `relay`, `gate` or `human` | `Stage` in `internal/config/factory.go` |
+| Foreman | The scheduler: WIP limits, rework, andon | `Foreman` in `foreman.go` |
+| Cascade | Cheap model on the first visit, stronger ones on reworks | `AgentFor` in `internal/config/factory.go` |
+| Andon | Stops the line after N items fail in a row | `count` in `foreman.go` |
+| Playbook | A station's standing instructions, from zstack or built in | `ResolvePlaybook` in `playbook.go` |
+
+### Station kinds
+
+- **agent**: one call to one agent. The agent runs in a throwaway checkout of the item's code. It sees the item, the documents from earlier stations, and the diff so far. Its answer is the station's document. With `"pass": "verdict"`, the answer must end with `VERDICT: PASS` or `VERDICT: FAIL`. An answer with no verdict line counts as a station error, never as a pass.
+- **relay**: the full planner → workers → verifier pipeline. The goal is the item plus every earlier station's document. A rework starts from the previous attempt's integration branch, with the feedback added to the goal. Each run is an ordinary relay run in `.relay/runs/<id>/`, so `relay view` and `relay pr` work on it.
+- **gate**: a shell command on the item's code. Exit 0 passes. `{branch}`, `{base}` and `{item}` are filled in, shell-quoted.
+- **human**: the item waits for an operator to approve it or send it back. An operator's note becomes the rework feedback.
+
+### What happens when a station finishes
+
+| Result | What the foreman does |
+| --- | --- |
+| pass | Moves the item to the next station, or to Done after the last |
+| fail | Sends it back to `on_fail` with the station's answer as feedback, up to `max_rework` times (default 2). With no `on_fail`, or past the limit, the item fails |
+| error | The station broke (crash, timeout, no verdict). It retries the same station twice, then fails the item |
+
+Failed items in a row count toward the andon (`stop_after_failures`, default 3). When the count is reached, the line stops. Running stations finish, and nothing new starts until an operator restarts the line. A broken model or gate therefore stops early and does not burn through the whole queue. A failed item can be retried. It goes back to the station where it stopped, with fresh rework and error budgets.
+
+## The blueprint
+
+`relay init -factory` adds the default blueprint, which follows zstack's LARGE route: office hours, spec, plan review, human check, build, review, QA, ship. `relay setup -write` adds it when it creates the config. Edit the blueprint in `relay.json` or on the panel's Blueprint tab. The panel checks every edit before it writes anything.
+
+```json
+"factory": {
+  "playbooks_dir": "~/zstack/skills",
+  "wip": 2,
+  "stop_after_failures": 3,
+  "stages": [
+    { "name": "spec",   "kind": "agent", "agent": "local-small", "playbook": "zstack:spec" },
+    { "name": "build",  "kind": "relay", "cascade": ["local-small", "local-big"] },
+    { "name": "review", "kind": "agent", "agent": "local-big", "playbook": "zstack:review",
+      "pass": "verdict", "on_fail": "build", "max_rework": 2 },
+    { "name": "tests",  "kind": "gate", "run": "go test ./..." },
+    { "name": "ship",   "kind": "human" }
+  ]
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `agent` | Who works the station. For `relay` stations it replaces `roles.worker`; leave it empty to use the roles |
+| `cascade` | Agents for later visits. Visit 1 uses `agent` (or `cascade[0]`), each rework uses the next entry, and the last entry repeats |
+| `playbook` | `zstack:<skill>`, a path to a Markdown file, or empty for the built-in playbook named after the station |
+| `pass` | `output` (any answer passes) or `verdict` |
+| `on_fail` | An earlier station, or this one. Validation rejects a later station |
+| `max_rework` | How many times `on_fail` may be taken. Default 2 |
+| `wip` | Items this station works on at once. Overrides the line's `wip` (default 2) |
+| `run`, `timeout_minutes` | Gate command and its limit (default 30) |
+
+![Editing the blueprint](img/factory-blueprint.png)
+
+### zstack playbooks
+
+`zstack:review` looks for a folder named `review` that holds a `SKILL.md`, then uses that file without its frontmatter. It searches four levels deep under:
+- `playbooks_dir`
+- the repository's `.claude/skills` and `.agents/skills`
+- the same two folders in your home directory
+
+Those are the places zstack installs its skills. The pstack skills in a zstack checkout (`interrogate`, `tdd`, `architect`, ...) resolve from `playbooks_dir`. The gstack stage skills (`office-hours`, `review`, `qa`, `ship`) resolve once zstack's installer has set up gstack. Where nothing is found, relay uses its own short built-in playbook for that station. The panel shows which source each station resolved to, so a missing skill shows up there and does not fail silently.
+
+## Models on your own hardware
+
+```sh
+relay setup                 # look at this machine and print a plan
+relay setup -write          # write the serving files and add the agents to relay.json
+relay setup -list           # the model catalog
+relay setup -backend vllm -big qwen3-coder-30b -host 10.0.0.5   # plan for another box
+```
+
+relay picks a backend:
+- **vLLM** with an NVIDIA GPU and Docker. relay writes `.relay/serve/compose.yaml` with one vLLM server per model, each pinned to its own GPU. vLLM batches requests continuously, so parallel workers and stations share a GPU well. Prefix caching is on.
+- **Ollama** everywhere else: a Mac, a CPU-only VPS, or a small GPU. Ollama serves one request per model at a time unless `OLLAMA_NUM_PARALLEL` is set. relay writes `.relay/serve/ollama.env` with that setting and prints the commands to pull the models.
+
+Then relay chooses the models:
+- the strongest catalog model that fits becomes `local-big`, which handles reviews and reworks;
+- the cheapest one that fits becomes `local-small`, which handles the writing stations and first builds;
+- when only one model fits, it takes every station.
+
+Each agent gets `max_concurrency` equal to its server's slots. `max_concurrency` works on any agent: it caps that agent's calls in flight across every role and station. Its limiter is `Limited` in `limited.go`. It keeps a local server's batch full without queueing requests behind it. The panel's Models tab shows the same plan and writes it with one button. It never starts or stops servers.
+
+**Prefix caching.** Every station's prompt starts with the playbook and the station's rules, then the item. The start of the prompt is therefore the same for every item at that station, and vLLM reuses its cached prefix. `TestStationPromptsShareAPrefix` holds this in place.
+
+![Models and hardware](img/factory-models.png)
+
+The catalog, with sources for every figure, is in [MODELS.md](MODELS.md).
+
+## The control panel
+
+```sh
+relay serve                           # http://127.0.0.1:7070, no token on loopback
+relay serve -addr 0.0.0.0:7070        # on a VPS: prints a link that carries a generated token
+relay factory add -d "details" "Add rate limiting"          # from a terminal
+relay factory ls -server http://127.0.0.1:7070              # talk to a running serve
+```
+
+The panel has four tabs:
+- **Line**: a column for each station. Each column shows its WIP use, pass rate and average time. A banner lists every item waiting for your decision. Approve or send back from the card or from the item.
+- **Blueprint**: edit stations, agents, cascades, playbooks, rework targets and limits.
+- **Models**: agents, the roles inside a relay build, and the plan for this machine.
+- **Stats**: items done, failed and active. Lead time, cost per item done, and the share done with no rework. Each station, and each station and agent pair, shows a pass rate and a **sent back** count: passes that a later station overturned. This is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
+
+![An item's history: the review failed the first build, the rework went to local-big](img/factory-item.png)
+
+![Stats per station and per agent](img/factory-stats.png)
+
+While `relay serve` runs, it owns the line (`.relay/factory/lock`). `relay factory ... -server URL` sends commands to it, and `RELAY_TOKEN` supplies the token when one is set.
+
+## Desktop app
+
+`relay desktop` opens the same panel in a native window. It starts its own server on a random loopback port, with a fresh token, and a system webview opens it. The webview is WebKit on macOS and Linux, and WebView2 on Windows. The window needs cgo, so it is a separate build:
+
+```sh
+go build -tags desktop -o relay-desktop ./cmd/relay   # macOS and Windows: no extra packages
+```
+
+On Linux, install the GTK and WebKit development packages. The webview library asks pkg-config for `webkit2gtk-4.0`. Ubuntu 24.04 ships only 4.1, whose API the library also builds against, so give 4.1's file the 4.0 name:
+
+```sh
+sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev
+mkdir -p ~/.pc && cp "$(pkg-config --variable=pcfiledir webkit2gtk-4.1)/webkit2gtk-4.1.pc" ~/.pc/webkit2gtk-4.0.pc
+PKG_CONFIG_PATH=~/.pc go build -tags desktop -o relay-desktop ./cmd/relay
+```
+
+A binary named `relay-desktop` opens the window when started with no arguments, so it works from a double-click. `cmd_desktop.go` holds the window, and `cmd_desktop_stub.go` tells a normal build where to find it. CI builds the desktop binary on Linux.
+
+## Security
+
+- **Binding.** The panel binds to loopback by default. Any other address gets a generated token unless you set one. Every `/api` call must carry it as a Bearer header. The UI keeps the token in `sessionStorage` and sends it as a header, never as a cookie, so another site cannot make calls on your behalf.
+- **Page.** The page has a strict CSP (`script-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`). All item text is inserted as text, never as HTML.
+- **Secrets.** API keys stay in the environment, and the panel shows only the variable's name. Header values are never sent to the panel. An edit that sends the placeholder back keeps the stored value (`TestConfigEditsValidateBeforeWriting`).
+- **Inputs.** Item artifacts are read by plain file name only, and names that try to leave the item's folder are refused.
+- **Station output.** Station prompts mark item text, documents and diffs as data, not instructions. Station output passes through the same secret redaction as relay runs.
+- **Model servers.** The vLLM and Ollama servers have no authentication. relay's compose file binds them to `127.0.0.1`. When relay and the GPU box are different machines, reach the box over an SSH tunnel or a private network.
+- **A public VPS.** Put TLS in front of `relay serve` (Caddy or nginx), or use an SSH tunnel: `ssh -L 7070:127.0.0.1:7070 vps`.
+
+## Testing
+
+- `internal/factory/factory_test.go` runs the line on real git repositories with scripted agents. It covers:
+  - the whole line (`TestItemWalksTheLine`)
+  - rework through the cascade (`TestReworkEscalatesThroughTheCascade`)
+  - the rework limit and the andon (`TestReworkLimitAndAndon`)
+  - station errors (`TestStationErrorsAreRetriedThenFail`)
+  - missing verdicts (`TestMissingVerdictIsNotAPass`)
+  - gates as feedback (`TestGateFailureIsFeedback`)
+  - human rejection (`TestHumanRejectReworks`)
+  - WIP limits (`TestWIPLimit`)
+  - cancellation (`TestCancelStopsARunningStage`)
+  - crash recovery and the lock (`TestStoreRecoversAndLocks`)
+  - the real pipeline as a station (`TestRealRelayStage`)
+- `internal/server/server_test.go` drives the API: tokens, the item lifecycle, config edits that must validate before they write, the event stream, and the hardware plan.
+- `internal/models/models_test.go` covers hardware detection, backend and model choice, and config merging that keeps unknown keys and never overwrites an agent by accident.
+- The panel itself was checked in a real browser. The checks added an item, edited and saved the blueprint, approved items to Done, and confirmed no console errors in light or dark mode.
+
+## Known limitations
+
+- One process owns a line. There is no multi-user login: a token is one shared operator.
+- WIP limits are per station, not per GPU. `max_concurrency` on each agent is what protects a model server.
+- No benchmark has measured whether a cascade of open-weight models beats one strong model on cost per resolved item. `relay eval` measures single runs; the factory's Stats tab records the numbers a benchmark would need.
+- The catalog's memory figures are planning guides from the sources in [MODELS.md](MODELS.md), not measurements on your hardware.

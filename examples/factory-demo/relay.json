@@ -1,0 +1,21 @@
+{
+  "agents": {
+    "local-small": { "type": "cli", "command": ["./station.sh", "{prompt}", "local-small"] },
+    "local-big":   { "type": "cli", "command": ["./station.sh", "{prompt}", "local-big"] }
+  },
+  "roles": { "planner": "local-big", "worker": "local-small", "verifier": "local-big" },
+  "gates": [],
+  "factory": {
+    "wip": 2,
+    "stages": [
+      { "name": "office-hours", "kind": "agent", "agent": "local-small", "playbook": "zstack:office-hours" },
+      { "name": "spec",         "kind": "agent", "agent": "local-small", "playbook": "zstack:spec" },
+      { "name": "plan-review",  "kind": "agent", "agent": "local-big", "playbook": "zstack:autoplan", "pass": "verdict", "on_fail": "spec" },
+      { "name": "approve-plan", "kind": "human", "on_fail": "spec" },
+      { "name": "build",        "kind": "relay", "cascade": ["local-small", "local-big"] },
+      { "name": "review",       "kind": "agent", "agent": "local-big", "playbook": "zstack:review", "pass": "verdict", "on_fail": "build" },
+      { "name": "qa",           "kind": "gate", "run": "ls features-*.md" },
+      { "name": "ship",         "kind": "human" }
+    ]
+  }
+}

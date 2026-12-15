@@ -14,7 +14,7 @@ import (
 
 // Validate reports the first problem in the config, or nil.
 func (c *Config) Validate() error {
-	for _, check := range []func() error{c.validateAgents, c.validateRoles, c.validateRouting, c.validateFallbacks, c.validateGates} {
+	for _, check := range []func() error{c.validateAgents, c.validateRoles, c.validateRouting, c.validateFallbacks, c.validateGates, c.validateFactory} {
 		if err := check(); err != nil {
 			return err
 		}

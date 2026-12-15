@@ -24,7 +24,26 @@ type Repo struct {
 	// removing worktrees, and merging into integration. Git guards these with
 	// lock files, so concurrent calls from parallel workers fail at random.
 	// They take milliseconds; the agents themselves still run in parallel.
-	mu sync.Mutex
+	// The lock is per repository, not per run, because the factory runs
+	// several items' pipelines on one repository at once.
+	mu *sync.Mutex
+}
+
+var (
+	rootLocksMu sync.Mutex
+	rootLocks   = map[string]*sync.Mutex{}
+)
+
+// rootLock returns the git-metadata lock shared by every run in root.
+func rootLock(root string) *sync.Mutex {
+	rootLocksMu.Lock()
+	defer rootLocksMu.Unlock()
+	if m, ok := rootLocks[root]; ok {
+		return m
+	}
+	m := &sync.Mutex{}
+	rootLocks[root] = m
+	return m
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -41,13 +60,22 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // Open prepares a run: records the base commit, creates the integration
 // branch and its worktree under .relay/ (excluded from git status).
 func Open(ctx context.Context, dir, runID string) (*Repo, error) {
+	return OpenAt(ctx, dir, runID, "HEAD")
+}
+
+// OpenAt is Open starting from ref instead of HEAD. The factory uses it to
+// build a rework on top of the previous attempt's integration branch.
+func OpenAt(ctx context.Context, dir, runID, ref string) (*Repo, error) {
 	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
-	base, err := git(ctx, root, "rev-parse", "HEAD")
+	base, err := git(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
-		return nil, fmt.Errorf("repository has no commits: %w", err)
+		if ref == "HEAD" {
+			return nil, fmt.Errorf("repository has no commits: %w", err)
+		}
+		return nil, fmt.Errorf("cannot start from %s: %w", ref, err)
 	}
 	if dirty, _ := git(ctx, root, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
 		return nil, fmt.Errorf("working tree has uncommitted changes; commit or stash first (relay starts from HEAD)")
@@ -55,11 +83,14 @@ func Open(ctx context.Context, dir, runID string) (*Repo, error) {
 	if err := exclude(root, ".relay/"); err != nil {
 		return nil, err
 	}
-	r := &Repo{Root: root, RunID: runID, Base: base,
+	r := &Repo{Root: root, RunID: runID, Base: base, mu: rootLock(root),
 		Integration: "relay/" + runID + "/integration",
 		worktrees:   filepath.Join(root, ".relay", "runs", runID, "wt")}
 	r.IntegDir = filepath.Join(r.worktrees, "integration")
-	if _, err := git(ctx, root, "worktree", "add", "-b", r.Integration, r.IntegDir, base); err != nil {
+	r.mu.Lock()
+	_, err = git(ctx, root, "worktree", "add", "-b", r.Integration, r.IntegDir, base)
+	r.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -101,13 +132,15 @@ func Reopen(ctx context.Context, dir, runID, base string) (*Repo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
-	r := &Repo{Root: root, RunID: runID, Base: base,
+	r := &Repo{Root: root, RunID: runID, Base: base, mu: rootLock(root),
 		Integration: "relay/" + runID + "/integration",
 		worktrees:   filepath.Join(root, ".relay", "runs", runID, "wt")}
 	r.IntegDir = filepath.Join(r.worktrees, "integration")
 	if _, err := git(ctx, root, "rev-parse", "--verify", r.Integration); err != nil {
 		return nil, fmt.Errorf("run %s has no integration branch; nothing landed, so start a new run: %w", runID, err)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	_ = os.RemoveAll(r.worktrees)              // worktrees an interrupted run left behind...
 	_, _ = git(ctx, root, "worktree", "prune") // ...and git's record of them
 	if _, err := git(ctx, root, "worktree", "add", r.IntegDir, r.Integration); err != nil {
@@ -265,6 +298,8 @@ func (r *Repo) RemoveWorktree(ctx context.Context, dir string) {
 func (r *Repo) Close(ctx context.Context) {
 	tip, _ := r.Tip(ctx)
 	r.RemoveWorktree(ctx, r.IntegDir)
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	_, _ = git(ctx, r.Root, "worktree", "prune")
 	if tip == r.Base {
 		_, _ = git(ctx, r.Root, "branch", "-D", r.Integration)
@@ -300,4 +335,42 @@ func parsePorcelainZ(out string) []string {
 		}
 	}
 	return files
+}
+
+// Checkout adds a detached worktree of ref at dir, for a factory stage that
+// reads the code (a review, a gate) without touching any branch. Remove it
+// with Uncheckout.
+func Checkout(ctx context.Context, root, dir, ref string) error {
+	if err := exclude(root, ".relay/"); err != nil {
+		return err
+	}
+	m := rootLock(root)
+	m.Lock()
+	defer m.Unlock()
+	_, err := git(ctx, root, "worktree", "add", "--detach", dir, ref)
+	return err
+}
+
+// Uncheckout removes a worktree added by Checkout.
+func Uncheckout(ctx context.Context, root, dir string) {
+	m := rootLock(root)
+	m.Lock()
+	defer m.Unlock()
+	_, _ = git(ctx, root, "worktree", "remove", "--force", dir)
+	_, _ = git(ctx, root, "worktree", "prune")
+}
+
+// DiffRange is git diff a..b in root.
+func DiffRange(ctx context.Context, root, a, b string) (string, error) {
+	return git(ctx, root, "diff", a+".."+b)
+}
+
+// Head is the commit HEAD points at in root.
+func Head(ctx context.Context, dir string) (string, error) {
+	return git(ctx, dir, "rev-parse", "HEAD")
+}
+
+// Root is the top of the checkout containing dir.
+func Root(ctx context.Context, dir string) (string, error) {
+	return git(ctx, dir, "rev-parse", "--show-toplevel")
 }

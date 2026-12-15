@@ -22,6 +22,8 @@ goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git w
 
 **Status.** An independent review in December 2026 attacked relay as a distributed system. It caused every failure for real and mutation-tested the suite. It found two cases that reported a wrong pass and eleven other problems. All are fixed, each with a test that reproduces it. The review, the fixes and what is still open are in [docs/FINDINGS.md](docs/FINDINGS.md). relay has **not yet** been benchmarked against a single agent with real models; [`scripts/benchmark.sh`](scripts/benchmark.sh) is how that will be done.
 
+**Software factory.** relay also runs as a line. A queue of work items goes through stations you define: brief, spec, plan review, a human check, a relay build, review, QA and ship. Each station has its own model, and reworks go to stronger ones. It runs on open-weight models on your own GPU or a VPS, with a web control panel or a desktop window. See [The software factory](#the-software-factory).
+
 **New to relay?** Start with the guide in [`docs/learn/`](docs/learn/README.md). It goes from "what is a coding agent?" to running, changing and measuring relay, in eight short pages with exercises.
 
 ## Three things it does
@@ -76,6 +78,24 @@ Each fault is recovered by a different mechanism:
 - the silent no-op worker by handing its retry to another model in the worker pool
 
 The demo uses scripted agents, so these numbers show that the machinery works. They are not a claim about any model. Point `relay eval` at real agents for that.
+
+## The software factory
+
+![The control panel: stations as columns, items as cards, an inbox of items waiting for a decision](docs/img/factory-line.png)
+
+```sh
+relay setup -write        # pick open-weight models that fit this machine (vLLM on NVIDIA, else Ollama) and wire them in
+relay serve               # the line plus the control panel at http://127.0.0.1:7070
+relay factory add "Add rate limiting to /login"
+```
+
+- **Blueprint.** The stations live in `relay.json`. Each one is an agent call with a playbook, a full relay build, a shell gate, or a human approval. The default follows zstack's route for large work and reads its playbooks from your zstack checkout. Built-in playbooks fill any gaps.
+- **Per-station models and a cascade.** A cheap model takes each station's first visit. When a later station sends an item back, the rework goes to the next model in the cascade, with the rejection as feedback.
+- **Flow control.** Each station has a WIP limit. Failed items in a row stop the line (an andon) before they burn through the queue. Any agent can carry a `max_concurrency` limit that matches its server's slots, which keeps a local vLLM or Ollama batch full.
+- **Your own hardware.** `relay setup` writes the vLLM compose file or the Ollama settings. Prompts put each station's fixed text first, so vLLM's prefix cache serves it across items.
+- **Panel.** Board, item history and documents, a blueprint editor, models and roles, and stats per station and per model. The stats include how often a model's pass was later sent back. The panel binds to loopback by default; anywhere else it requires a token. `relay desktop` opens the same panel in a native window.
+
+The keyless demo runs the whole line with stand-in models: `sh examples/factory-demo/demo.sh`. Details are in [docs/FACTORY.md](docs/FACTORY.md), and the model catalog, with sources, is in [docs/MODELS.md](docs/MODELS.md).
 
 ## Use it
 
@@ -210,8 +230,11 @@ internal/view/          trace + ledger + report into the HTML run timeline
 internal/github/        GitHub REST client and pull request body for `relay pr`
 internal/tune/          routing advice from solo baselines
 internal/redact/        masks secret values before anything is written or sent
-docs/                   learn/ (start here), DESIGN.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
-examples/               keyless demos, configs in examples/configs/, a GitHub Actions workflow
+internal/factory/       the software factory: work items, blueprint stations, foreman, playbooks, stats
+internal/models/        hardware detection, the open-weight model catalog, vLLM and Ollama setup
+internal/server/        the control panel: JSON API and the embedded web UI (ui/)
+docs/                   learn/ (start here), DESIGN.md, FACTORY.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
+examples/               keyless demos (script-agents, eval-demo, factory-demo), configs, a GitHub Actions workflow
 scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, check_docs.py
 ```
 
@@ -231,11 +254,12 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 141 tests, all run under the race detector. Coverage is 59–98% per internal package. The CLI is tested end to end by building the binary and running it.
+There are 171 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.
 - **OpenAI adapter and GitHub client:** tested against fake servers that speak the real wire formats.
+- **Factory:** the whole line, rework through the cascade, the andon, WIP limits, cancellation and crash recovery, on real git repositories, with the real pipeline as a station. The panel's API is tested over HTTP, including token checks and config edits that must validate before they write.
 - **MCP server:** tested in memory and over stdio against the built binary, with the official Go SDK client.
 - **Interruption and crashes:** a binary test sends Ctrl-C mid-run and resumes; another simulates a kill between a merge and its checkpoint and checks the task is not applied twice.
 - **State machine:** every pipeline test fails on an illegal run or task state transition.
@@ -248,6 +272,8 @@ Bugs found and fixed:
 ## Docs
 
 - [DESIGN.md](docs/DESIGN.md): architecture and the reasoning behind each decision
+- [FACTORY.md](docs/FACTORY.md): the software factory, the control panel, the desktop app, and running on your own hardware
+- [MODELS.md](docs/MODELS.md): the open-weight model catalog and where each figure comes from
 - [EVALUATION.md](docs/EVALUATION.md): how tasks are mined and graded, and how to read the report
 - [RESILIENCE.md](docs/RESILIENCE.md): failure handling, chaos scenarios and the safety invariant
 - [FINDINGS.md](docs/FINDINGS.md): the independent review, every finding, its fix and its test

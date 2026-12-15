@@ -10,13 +10,15 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
 const usage = `relay: planner -> workers -> verifier for coding agents
 
 Run the pipeline:
-  relay init   [-c relay.json]                            write a starter config
+  relay init   [-c relay.json] [-factory]                 write a starter config (with a factory blueprint)
   relay plan   [-c relay.json] [-C dir] "goal"            print the plan only
   relay run    [-c relay.json] [-C dir] "goal"            plan, implement, verify
                [-record calls.jsonl] [-replay calls.jsonl]  save every agent call, or replay a saved run offline
@@ -25,6 +27,12 @@ Run the pipeline:
   relay view   [-C dir] [-open] <run-id>                  the run as an HTML timeline
   relay pr     [-C dir] [-base main] <run-id>             push the result and open a GitHub pull request
   relay mcp    [-C dir] [-c relay.json]                   serve relay_plan, relay_run, relay_status over MCP (stdio)
+
+Run it as a software factory:
+  relay setup  [-backend vllm|ollama] [-write]            pick open-weight models for this machine and wire them in
+  relay serve  [-c relay.json] [-addr 127.0.0.1:7070]     run the line with the web control panel
+  relay desktop [-c relay.json]                           the same panel in its own window
+  relay factory add|ls|show|approve|reject|run ...        work items from the terminal
 
 Describe it:
   relay spec   [-c relay.json]                            export as an Oracle Agent Spec flow
@@ -41,6 +49,10 @@ relay/<run-id>/integration; review and merge it yourself.
 `
 
 func main() {
+	// relay-desktop started with no arguments (a double-click) opens the panel.
+	if len(os.Args) < 2 && strings.HasPrefix(filepath.Base(os.Args[0]), "relay-desktop") {
+		os.Args = append(os.Args, "desktop")
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -57,20 +69,24 @@ func main() {
 
 // commands maps each subcommand to its implementation.
 var commands = map[string]func(ctx context.Context, args []string) error{
-	"init":   func(_ context.Context, a []string) error { return cmdInit(a) },
-	"plan":   func(ctx context.Context, a []string) error { return cmdRun(ctx, "plan", a) },
-	"run":    func(ctx context.Context, a []string) error { return cmdRun(ctx, "run", a) },
-	"resume": cmdResume,
-	"doctor": cmdDoctor,
-	"view":   cmdView,
-	"pr":     cmdPR,
-	"mcp":    cmdMCP,
-	"spec":   func(_ context.Context, a []string) error { return cmdSpec(a) },
-	"mine":   cmdMine,
-	"eval":   cmdEval,
-	"report": func(_ context.Context, a []string) error { return cmdReport(a) },
-	"export": func(_ context.Context, a []string) error { return cmdExport(a) },
-	"tune":   func(_ context.Context, a []string) error { return cmdTune(a) },
+	"init":    func(_ context.Context, a []string) error { return cmdInit(a) },
+	"plan":    func(ctx context.Context, a []string) error { return cmdRun(ctx, "plan", a) },
+	"run":     func(ctx context.Context, a []string) error { return cmdRun(ctx, "run", a) },
+	"resume":  cmdResume,
+	"doctor":  cmdDoctor,
+	"view":    cmdView,
+	"pr":      cmdPR,
+	"mcp":     cmdMCP,
+	"spec":    func(_ context.Context, a []string) error { return cmdSpec(a) },
+	"mine":    cmdMine,
+	"eval":    cmdEval,
+	"report":  func(_ context.Context, a []string) error { return cmdReport(a) },
+	"export":  func(_ context.Context, a []string) error { return cmdExport(a) },
+	"tune":    func(_ context.Context, a []string) error { return cmdTune(a) },
+	"setup":   cmdSetup,
+	"serve":   cmdServe,
+	"factory": cmdFactory,
+	"desktop": cmdDesktop,
 }
 
 func dispatch(ctx context.Context, name string, args []string) error {

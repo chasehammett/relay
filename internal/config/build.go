@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/chasehammett/relay/internal/agent"
@@ -27,10 +28,16 @@ func agentTimeout(s AgentSpec) time.Duration {
 // enforce it on their process group, API agents through Timed.
 func Build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 	a, err := build(ctx, name, s)
-	if err != nil || s.Type == "cli" {
-		return a, err
+	if err != nil {
+		return nil, err
 	}
-	return agent.Timed{Agent: a, D: agentTimeout(s)}, nil
+	if s.Type != "cli" {
+		a = agent.Timed{Agent: a, D: agentTimeout(s)}
+	}
+	if s.MaxConcurrency > 0 {
+		a = agent.NewLimited(a, s.MaxConcurrency)
+	}
+	return a, nil
 }
 
 func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
@@ -93,6 +100,44 @@ type AgentFactory func(name string, build func() (agent.Agent, error)) (agent.Ag
 // BuildRolesWith is BuildRoles with a custom factory; nil means Build.
 func BuildRolesWith(ctx context.Context, c *Config, factory AgentFactory) (RoleAgents, error) {
 	b := &roleBuilder{ctx: ctx, cfg: c, built: map[string]agent.Agent{}, factory: factory}
+	return b.roles()
+}
+
+// Builder builds agents by name, each once, so the roles and the factory
+// stages that name the same agent share one instance and one concurrency
+// limit. It is safe for concurrent use.
+type Builder struct {
+	mu sync.Mutex
+	b  *roleBuilder
+}
+
+// NewBuilder returns a Builder for c; factory may be nil.
+func NewBuilder(ctx context.Context, c *Config, factory AgentFactory) *Builder {
+	return &Builder{b: &roleBuilder{ctx: ctx, cfg: c, built: map[string]agent.Agent{}, factory: factory}}
+}
+
+// Get returns the named agent, building it on first use.
+func (b *Builder) Get(name string) (agent.Agent, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.b.cfg.Agents[name]; !ok {
+		return nil, fmt.Errorf("unknown agent %q", name)
+	}
+	b.b.err = nil
+	a := b.b.get(name)
+	return a, b.b.err
+}
+
+// Roles returns the role agents, sharing instances with Get.
+func (b *Builder) Roles() (RoleAgents, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.b.err = nil
+	return b.b.roles()
+}
+
+func (b *roleBuilder) roles() (RoleAgents, error) {
+	c := b.cfg
 	r := RoleAgents{
 		Planner:    b.get(c.Roles.Planner),
 		Worker:     b.get(c.Roles.Worker),

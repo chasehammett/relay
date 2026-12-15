@@ -218,8 +218,20 @@ The review is in [FINDINGS.md](FINDINGS.md). The design changes it led to:
 - **Record and replay.** A recorded run (`-record`) holds each call's result and the git patch it made. Replay (`-replay`) needs no agents, so a real run becomes an offline regression test.
 - **Untrusted text.** Worker-written text reaches the verifier labelled as untrusted. Long diffs are shortened per file, not cut at the end. Secret values from the environment are masked in every file relay writes and every retry prompt.
 
+### 20. The software factory is a layer, not a rewrite
+
+The factory (`internal/factory/`) runs work items through stations. One station kind, `relay`, is the whole existing pipeline, unchanged. The other kinds stay small on purpose: one agent call, one shell command, or one human decision. Five choices:
+- **Items as files.** Items are JSON files under `.relay/factory/`, with a lock file instead of a database, so the factory adds no dependency and a crash loses at most the station that was running. A running item is put back in the queue on restart.
+- **Failures are data.** A station's failure is the feedback for the station it sends the item back to. This is the same loop relay uses inside a run (gate output into the retry prompt), one level up.
+- **Errors are not failures.** A crashed agent or a missing verdict is retried and never counted as the work failing. A missing verdict is never a pass.
+- **The cascade is per visit.** It is not per task difficulty: the cheapest model gets the first attempt, and a rejection is the evidence that a stronger one is needed. This is FrugalGPT's cascade with the downstream station as the scorer.
+- **Shared limits.** Concurrency limits belong to agents, not stations, because the scarce resource is the model server. One shared `Builder` (`internal/config/build.go`) gives every role and station that names an agent the same instance and the same limit.
+
+The workspace's git lock moved from one run to the whole repository (`rootLock` in `internal/workspace/repo.go`), because the factory runs several items' pipelines on one checkout at once.
+
 ## Known limitations
 
+- The factory has one operator token and one process per line; see [FACTORY.md](FACTORY.md#known-limitations).
 - `{packages}` scoping understands Go. Other languages can use `{files}`, or keep gates at full scope.
 - relay has not been benchmarked against a single agent with real models. `scripts/benchmark.sh` does that.
 - CLI agents other than Claude Code report no cost, so they count as $0 against `budget_usd`. The budget can overshoot by one model turn per call in flight.

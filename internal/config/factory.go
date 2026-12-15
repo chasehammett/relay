@@ -1,0 +1,175 @@
+package config
+
+// The software factory: a blueprint of stages that every work item moves
+// through. relay run is one stage (kind "relay"); the others are single
+// agent calls, shell gates, or human approvals. See internal/factory.
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Stage kinds.
+const (
+	StageAgent = "agent" // one agent call with a playbook; produces a document or a verdict
+	StageRelay = "relay" // the full planner -> workers -> verifier pipeline on the repo
+	StageGate  = "gate"  // a shell command on the item's branch; exit 0 passes
+	StageHuman = "human" // waits for an operator to approve or reject
+)
+
+// Pass rules for agent stages.
+const (
+	PassOutput  = "output"  // any non-empty answer passes
+	PassVerdict = "verdict" // the answer must end with VERDICT: PASS
+)
+
+// Factory is the blueprint plus the line's limits.
+type Factory struct {
+	// PlaybooksDir is a checkout of a skills repo (for example zstack). A
+	// playbook "zstack:review" is read from <dir>/.../review/SKILL.md; when
+	// it is missing relay uses its own short built-in playbook.
+	PlaybooksDir string `json:"playbooks_dir,omitempty"`
+	// WIP is how many items may be in a stage at once across the line. Default 2.
+	WIP int `json:"wip,omitempty"`
+	// StopAfterFailures stops the line (andon) after this many items fail in
+	// a row, so a broken model or gate does not burn through the queue.
+	// Default 3; 0 keeps the default, a negative value disables it.
+	StopAfterFailures int     `json:"stop_after_failures,omitempty"`
+	Stages            []Stage `json:"stages"`
+}
+
+// Stage is one station on the line.
+type Stage struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	// Agent does the work in agent stages. For relay stages it replaces the
+	// worker role; leave it empty to use roles.worker.
+	Agent string `json:"agent,omitempty"`
+	// Cascade lists agents for later visits: the first visit uses Agent (or
+	// Cascade[0] when Agent is empty), each rework uses the next entry, and
+	// the last one is reused. Cheap open-weight model first, stronger later.
+	Cascade  []string `json:"cascade,omitempty"`
+	Playbook string   `json:"playbook,omitempty"` // "zstack:spec", a file path, or empty for the built-in one
+	Run      string   `json:"run,omitempty"`      // gate command; {branch}, {base} and {item} are filled in
+	Pass     string   `json:"pass,omitempty"`     // agent stages: output (default) or verdict
+	// OnFail sends a failed item back to an earlier stage with the failure as
+	// feedback. Empty: the item fails.
+	OnFail         string `json:"on_fail,omitempty"`
+	MaxRework      int    `json:"max_rework,omitempty"`      // how many times OnFail may be taken. Default 2
+	WIP            int    `json:"wip,omitempty"`             // overrides Factory.WIP for this stage
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty"` // gates only; default 30
+}
+
+// StageWIP is the limit for one stage.
+func (f *Factory) StageWIP(s Stage) int {
+	if s.WIP > 0 {
+		return s.WIP
+	}
+	if f.WIP > 0 {
+		return f.WIP
+	}
+	return 2
+}
+
+// Andon returns how many failures in a row stop the line, or 0 for never.
+func (f *Factory) Andon() int {
+	switch {
+	case f.StopAfterFailures < 0:
+		return 0
+	case f.StopAfterFailures == 0:
+		return 3
+	}
+	return f.StopAfterFailures
+}
+
+// Rework returns the stage's rework limit.
+func (s Stage) Rework() int {
+	if s.MaxRework <= 0 {
+		return 2
+	}
+	return s.MaxRework
+}
+
+// AgentFor is the agent for a stage's nth visit (0-based); "" means the
+// default for the kind (roles.worker for relay stages).
+func (s Stage) AgentFor(visit int) string {
+	list := s.Cascade
+	if s.Agent != "" {
+		list = append([]string{s.Agent}, s.Cascade...)
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	return list[min(visit, len(list)-1)]
+}
+
+// Index returns the position of the named stage, or -1.
+func (f *Factory) Index(name string) int {
+	for i, s := range f.Stages {
+		if s.Name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// validateFactory checks the blueprint against the config's agents.
+func (c *Config) validateFactory() error {
+	f := c.Factory
+	if f == nil {
+		return nil
+	}
+	if len(f.Stages) == 0 {
+		return fmt.Errorf("factory: a blueprint needs at least one stage")
+	}
+	seen := map[string]bool{}
+	for i, s := range f.Stages {
+		where := fmt.Sprintf("factory stage %d (%s)", i+1, s.Name)
+		if s.Name == "" || strings.ContainsAny(s.Name, "/\\ ") {
+			return fmt.Errorf("%s: a name is required and may not contain spaces or slashes", where)
+		}
+		if seen[s.Name] {
+			return fmt.Errorf("%s: duplicate stage name", where)
+		}
+		seen[s.Name] = true
+		if err := c.validateStage(s, i); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+	}
+	return nil
+}
+
+// validateStage checks one stage's kind, agents and rework target.
+func (c *Config) validateStage(s Stage, i int) error {
+	switch s.Kind {
+	case StageAgent:
+		if s.AgentFor(0) == "" {
+			return fmt.Errorf("agent stages need an agent")
+		}
+	case StageRelay, StageHuman:
+	case StageGate:
+		if strings.TrimSpace(s.Run) == "" {
+			return fmt.Errorf("gate stages need run")
+		}
+	default:
+		return fmt.Errorf("unknown kind %q (want agent, relay, gate or human)", s.Kind)
+	}
+	if s.Pass != "" && s.Pass != PassOutput && s.Pass != PassVerdict {
+		return fmt.Errorf("pass %q is not output or verdict", s.Pass)
+	}
+	for _, a := range append([]string{s.Agent}, s.Cascade...) {
+		if _, ok := c.Agents[a]; a != "" && !ok {
+			return fmt.Errorf("unknown agent %q", a)
+		}
+	}
+	if s.OnFail == "" {
+		return nil
+	}
+	switch j := c.Factory.Index(s.OnFail); {
+	case j < 0:
+		return fmt.Errorf("on_fail names unknown stage %q", s.OnFail)
+	case j > i:
+		return fmt.Errorf("on_fail must point back to an earlier stage, not %q", s.OnFail)
+	}
+	return nil
+}

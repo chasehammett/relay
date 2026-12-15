@@ -45,6 +45,12 @@ type AgentSpec struct {
 	APIKeyEnv string            `json:"api_key_env,omitempty"` // default OPENAI_API_KEY for api.openai.com
 	Provider  string            `json:"provider,omitempty"`    // for traces: openai, ollama, groq, ...
 	Headers   map[string]string `json:"headers,omitempty"`
+
+	// MaxConcurrency caps calls to this agent in flight at once, across every
+	// role and factory stage that uses it. Set it to the server's slot count
+	// (OLLAMA_NUM_PARALLEL, or vLLM's --max-num-seqs) so relay keeps a local
+	// server's batch full without queueing past it. 0: no limit.
+	MaxConcurrency int `json:"max_concurrency,omitempty"`
 }
 
 // DefaultOpenAIURL is used when an openai agent sets no base_url.
@@ -88,6 +94,8 @@ type Config struct {
 	MaxFixTasks int        `json:"max_fix_tasks,omitempty"`
 	Resilience  Resilience `json:"resilience,omitempty"`
 	Routing     Routing    `json:"routing,omitempty"`
+	// Factory, if set, is the blueprint relay serve and relay factory run.
+	Factory *Factory `json:"factory,omitempty"`
 }
 
 // Routing decides which worker gets each task and each attempt.
@@ -163,12 +171,23 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c, err := Parse(data, filepath.Dir(path))
+	if err != nil {
+		return c, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// Parse reads a config from bytes; dir is where relative agent commands
+// resolve from. A config that parses but fails validation is returned
+// along with the error.
+func Parse(data []byte, dir string) (*Config, error) {
 	var c Config
 	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	c.defaults()
-	c.resolveCommands(filepath.Dir(path))
+	c.resolveCommands(dir)
 	return &c, c.Validate()
 }
 
