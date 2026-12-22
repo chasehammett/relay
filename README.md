@@ -22,6 +22,8 @@ goal ─► Planner ─► tasks + dependencies ─► Workers in parallel git w
 
 **Status.** An independent review in December 2026 attacked relay as a distributed system. It caused every failure for real and mutation-tested the suite. It found two cases that reported a wrong pass and eleven other problems. All are fixed, each with a test that reproduces it. The review, the fixes and what is still open are in [docs/FINDINGS.md](docs/FINDINGS.md). relay has **not yet** been benchmarked against a single agent with real models; [`scripts/benchmark.sh`](scripts/benchmark.sh) is how that will be done.
 
+**Harness.** relay has its own agent loop for models reached through an API, built for open-weight models on vLLM or Ollama. It has targeted edits, grep and ranged reads. It repairs tool calls written as text or with broken JSON, keeps long tasks inside the context window, and runs your gates before the model is allowed to finish. On eight scripted open-model failure modes it passes 8 of 8; relay 0.1's loop passed 1. `relay agent` runs it in your checkout like Claude Code, and any open model can also be driven by Claude Code or Codex instead. See [docs/HARNESS.md](docs/HARNESS.md).
+
 **Software factory.** relay also runs as a line. A queue of work items goes through stations you define: brief, spec, plan review, a human check, a relay build, review, QA and ship. Each station has its own model, and reworks go to stronger ones. It runs on open-weight models on your own GPU or a VPS, with a web control panel or a desktop window. See [The software factory](#the-software-factory).
 
 **New to relay?** Start with the guide in [`docs/learn/`](docs/learn/README.md). It goes from "what is a coding agent?" to running, changing and measuring relay, in eight short pages with exercises.
@@ -111,6 +113,7 @@ Then, in your repository:
 ```sh
 relay init                                   # writes relay.json (planner Claude Code, worker Ergo on Bedrock)
 relay doctor                                 # checks git, every agent's binary or credentials, gates, budget
+relay agent "add rate limiting to /login"    # one agent in this checkout, through relay's harness
 relay plan "add rate limiting to /login"     # see the plan only
 relay run  "add rate limiting to /login"     # plan, implement, verify (-record calls.jsonl to keep it)
 relay view <run-id> -open                    # HTML timeline: every call, retry, fallback and gate, with cost
@@ -161,7 +164,7 @@ relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Speci
 |---|---|---|
 | `cli` | any headless coding agent (`claude -p`, `codex exec --sandbox workspace-write`, `opencode run --auto`, your own script) | the agent's own login |
 | `bedrock` | any Bedrock Converse model (Ergo, Claude, Nova, Kimi, ...) with relay's sandboxed file and shell tools | AWS credential chain |
-| `openai` | any Chat Completions server (OpenAI, OpenRouter, Groq, Together, Ollama, vLLM, ...) with the same tools | read from an environment variable, never from the file |
+| `openai` | any Chat Completions server (OpenAI, OpenRouter, Groq, Together, Ollama, vLLM, ...) with the same tools; `"harness": "claude-code"` or `"codex"` drives the same model with that CLI instead | read from an environment variable, never from the file |
 
 ```jsonc
 "routing": {
@@ -217,7 +220,7 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
 ```
 cmd/relay/              CLI: one file per command (run, resume, doctor, view, pr, mcp, eval, tune, ...)
 internal/pipeline/      the orchestrator: planner, workers, verifier, resilience, tracing
-internal/agent/         Agent interface; CLI, Bedrock and OpenAI-compatible adapters; sandboxed tools
+internal/agent/         Agent interface; relay's harness (loop, tools, repair, context); CLI, Bedrock and OpenAI-compatible adapters
 internal/eval/          evaluation harness: mining, grading, solvers, chaos, statistics, report
 internal/workspace/     git worktrees and the integration branch
 internal/gates/         build/test/lint runner
@@ -233,7 +236,7 @@ internal/redact/        masks secret values before anything is written or sent
 internal/factory/       the software factory: work items, blueprint stations, foreman, playbooks, stats
 internal/models/        hardware detection, the open-weight model catalog, vLLM and Ollama setup
 internal/server/        the control panel: JSON API and the embedded web UI (ui/)
-docs/                   learn/ (start here), DESIGN.md, FACTORY.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
+docs/                   learn/ (start here), DESIGN.md, HARNESS.md, FACTORY.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
 examples/               keyless demos (script-agents, eval-demo, factory-demo), configs, a GitHub Actions workflow
 scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, check_docs.py
 ```
@@ -254,11 +257,12 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 171 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
+There are 185 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.
 - **OpenAI adapter and GitHub client:** tested against fake servers that speak the real wire formats.
+- **Harness:** eight open-model failure modes over HTTP (all pass; relay 0.1 passed one), repair rules, compaction that never sends a turn over the window, and checks inside the loop. `relay agent` is tested on the built binary.
 - **Factory:** the whole line, rework through the cascade, the andon, WIP limits, cancellation and crash recovery, on real git repositories, with the real pipeline as a station. The panel's API is tested over HTTP, including token checks and config edits that must validate before they write.
 - **MCP server:** tested in memory and over stdio against the built binary, with the official Go SDK client.
 - **Interruption and crashes:** a binary test sends Ctrl-C mid-run and resumes; another simulates a kill between a merge and its checkpoint and checks the task is not applied twice.
@@ -272,6 +276,7 @@ Bugs found and fixed:
 ## Docs
 
 - [DESIGN.md](docs/DESIGN.md): architecture and the reasoning behind each decision
+- [HARNESS.md](docs/HARNESS.md): relay's agent loop, what it repairs, other harnesses on the same model, `relay agent`
 - [FACTORY.md](docs/FACTORY.md): the software factory, the control panel, the desktop app, and running on your own hardware
 - [MODELS.md](docs/MODELS.md): the open-weight model catalog and where each figure comes from
 - [EVALUATION.md](docs/EVALUATION.md): how tasks are mined and graded, and how to read the report

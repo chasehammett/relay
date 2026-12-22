@@ -24,6 +24,7 @@ The demo makes a scratch repository and queues two items. It serves a line of ei
 | Cascade | Cheap model on the first visit, stronger ones on reworks | `AgentFor` in `internal/config/factory.go` |
 | Andon | Stops the line after N items fail in a row | `count` in `foreman.go` |
 | Playbook | A station's standing instructions, from zstack or built in | `ResolvePlaybook` in `playbook.go` |
+| Harness | The agent loop driving a station's model: relay's own, Claude Code or Codex | [HARNESS.md](HARNESS.md) |
 
 ### Station kinds
 
@@ -123,7 +124,7 @@ The panel has four tabs:
 - **Line**: a column for each station. Each column shows its WIP use, pass rate and average time. A banner lists every item waiting for your decision. Approve or send back from the card or from the item.
 - **Blueprint**: edit stations, agents, cascades, playbooks, rework targets and limits.
 - **Models**: agents, the roles inside a relay build, and the plan for this machine.
-- **Stats**: items done, failed and active. Lead time, cost per item done, and the share done with no rework. Each station, and each station and agent pair, shows a pass rate and a **sent back** count: passes that a later station overturned. This is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
+- **Stats**: items done, failed and active, and which harness (relay, claude-code, codex) worked each visit. Lead time, cost per item done, and the share done with no rework. Each station, and each station and agent pair, shows a pass rate and a **sent back** count: passes that a later station overturned. This is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
 
 ![An item's history: the review failed the first build, the rework went to local-big](img/factory-item.png)
 
@@ -164,7 +165,7 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
 - `internal/factory/factory_test.go` runs the line on real git repositories with scripted agents. It covers:
   - the whole line (`TestItemWalksTheLine`)
   - rework through the cascade (`TestReworkEscalatesThroughTheCascade`)
-  - the rework limit and the andon (`TestReworkLimitAndAndon`)
+  - the rework limit (`TestReworkLimit`) and the andon (`TestAndonStopsTheLine`)
   - station errors (`TestStationErrorsAreRetriedThenFail`)
   - missing verdicts (`TestMissingVerdictIsNotAPass`)
   - gates as feedback (`TestGateFailureIsFeedback`)

@@ -210,3 +210,46 @@ func TestScopedGatesSeeOnlyTheirTask(t *testing.T) {
 		t.Fatalf("gate invocations:\n%s", got)
 	}
 }
+
+// Workers get the gates as Request.Check, so relay's harness can fix a broken
+// change inside one call; the gates still decide after the call.
+func TestWorkersCanRunTheGatesInsideTheirCall(t *testing.T) {
+	plan := `{"summary":"one","tasks":[{"id":"t1","title":"add a","instructions":"write a.txt","acceptance":"A"}]}`
+	var outputs []string
+	wk := agent.Func{ID: "w", F: func(ctx context.Context, r agent.Request) (agent.Result, error) {
+		if r.Check == nil {
+			return agent.Result{}, errors.New("worker request has no Check")
+		}
+		writeFile(r.Dir, "a.txt", "wrong\n")
+		out, ok := r.Check(ctx)
+		outputs = append(outputs, out)
+		if ok {
+			return agent.Result{}, errors.New("the check passed a wrong change")
+		}
+		writeFile(r.Dir, "a.txt", "A\n")
+		if _, ok := r.Check(ctx); !ok {
+			return agent.Result{}, errors.New("the check failed a right change")
+		}
+		return agent.Result{Output: "done"}, nil
+	}}
+	var verifierHadCheck bool
+	ver := agent.Func{ID: "v", F: func(_ context.Context, r agent.Request) (agent.Result, error) {
+		verifierHadCheck = r.Check != nil
+		return agent.Result{Output: pass}, nil
+	}}
+	cfg := &config.Config{Gates: []config.Gate{{Name: "content", Run: `grep -qx A a.txt`}}}
+	f := setup(t, cfg, static("planner", plan), wk, nil, ver)
+	rep, err := f.p.Run(context.Background(), "make a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rep.Passed || rep.Outcomes[0].Attempts != 1 {
+		t.Fatalf("one attempt should land: %+v", rep.Outcomes[0])
+	}
+	if len(outputs) != 1 || !strings.Contains(outputs[0], "content") {
+		t.Errorf("check output should name the failing gate: %q", outputs)
+	}
+	if verifierHadCheck {
+		t.Error("only workers get the gates")
+	}
+}

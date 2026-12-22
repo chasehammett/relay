@@ -190,6 +190,23 @@ func conflictFeedback(files []string) string {
 		"work. Keep it exactly as it is, and re-apply your own change on top of it, so both changes are present."
 }
 
+// gateCheck runs the task's gates on what the agent has changed so far, for
+// relay's harness to call before it returns. The gates still run again
+// after the call: the check helps an agent fix its work, it decides nothing.
+func (p *Pipeline) gateCheck(dir string) func(context.Context) (string, bool) {
+	if len(p.Cfg.Gates) == 0 {
+		return nil
+	}
+	return func(ctx context.Context) (string, bool) {
+		changed, err := workspace.Changed(ctx, dir)
+		if err != nil {
+			return err.Error(), false
+		}
+		gres, ok := gates.RunScoped(ctx, dir, p.Cfg.Gates, changed)
+		return redact.String(gates.Report(gres)), ok
+	}
+}
+
 // attemptResult is what one attempt at a task came to.
 type attemptResult int
 
@@ -205,7 +222,7 @@ func (p *Pipeline) attempt(ctx context.Context, o *Outcome, t Task, dir, branch 
 	o.Attempts++
 	o.Agent = a.Name()
 	p.logf("  [%s] attempt %d with %s (%s)", t.ID, o.Attempts, a.Name(), role)
-	res, err := p.call(ctx, a, role, t.ID, o.Attempts, workerPrompt(p.goal, t, feedback, n), dir)
+	res, err := p.callChecked(ctx, a, role, t.ID, o.Attempts, workerPrompt(p.goal, t, feedback, n), dir, p.gateCheck(dir))
 	if err != nil {
 		if errors.Is(err, ErrBudget) {
 			o.Error, o.budgetHit = err.Error(), true

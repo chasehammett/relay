@@ -46,6 +46,9 @@ func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 		return &agent.CLI{ID: name, Command: s.Command, Stdin: s.Stdin, Env: s.Env, Output: s.Output,
 			Timeout: agentTimeout(s)}, nil
 	case "openai":
+		if h := s.Harness; h != "" && h != HarnessRelay {
+			return externalHarness(name, s)
+		}
 		base := s.BaseURL
 		if base == "" {
 			base = DefaultOpenAIURL
@@ -62,7 +65,8 @@ func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 		}
 		return &agent.OpenAI{ID: name, BaseURL: base, ModelID: s.ModelID, APIKey: key, ProviderID: s.Provider,
 			Headers: s.Headers, MaxTurns: s.MaxTurns, MaxTokens: int(s.MaxTokens),
-			PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok, AllowShell: s.AllowShell, ShellEnv: s.ShellEnv}, nil
+			PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok, AllowShell: s.AllowShell, ShellEnv: s.ShellEnv,
+			ContextTokens: s.ContextTokens, MaxChecks: s.MaxChecks}, nil
 	case "bedrock":
 		client, err := agent.NewBedrockClient(ctx, s.Region, s.Profile)
 		if err != nil {
@@ -70,7 +74,7 @@ func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 		}
 		return &agent.Bedrock{ID: name, ModelID: s.ModelID, Client: client, MaxTurns: s.MaxTurns,
 			MaxTokens: s.MaxTokens, PriceInMTok: s.PriceInPerMTok, PriceOutMT: s.PriceOutPerMTok,
-			AllowShell: s.AllowShell, ShellEnv: s.ShellEnv}, nil
+			AllowShell: s.AllowShell, ShellEnv: s.ShellEnv, ContextTokens: s.ContextTokens, MaxChecks: s.MaxChecks}, nil
 	}
 	return nil, fmt.Errorf("agent %s: unknown type %q", name, s.Type)
 }

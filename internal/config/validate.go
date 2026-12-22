@@ -37,6 +37,9 @@ func (c *Config) validateAgents() error {
 			if a.ModelID == "" {
 				return fmt.Errorf("agent %s: %s agents need model_id", name, a.Type)
 			}
+			if err := validHarness(name, a); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("agent %s: unknown type %q (want cli, bedrock or openai)", name, a.Type)
 		}

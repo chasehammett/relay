@@ -443,3 +443,78 @@ func TestRecordThenReplay(t *testing.T) {
 		t.Fatalf("replayed change differs: %q vs %q", show(first), show(second))
 	}
 }
+
+// relay agent drives an "open model" (a fake OpenAI-compatible server) in a
+// checkout: a tool call written as text is repaired, the gate fails the
+// first edit inside the call, and the model fixes it before finishing.
+func TestAgentCommand(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	turn := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Role, Content string } `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		turn++
+		last := req.Messages[len(req.Messages)-1].Content
+		var msg map[string]any
+		call := func(name, args string) map[string]any {
+			return map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"id": fmt.Sprint("c", turn), "type": "function",
+				"function": map[string]any{"name": name, "arguments": args}}}}
+		}
+		switch {
+		case turn == 1:
+			msg = map[string]any{"role": "assistant", "content": "<function=grep>\n<parameter=pattern>\nfunc Hello\n</parameter>\n</function>"}
+		case turn == 2:
+			msg = call("edit_file", `{"path": "greet.go", "old": "\"hi\"", "new": "\"helo\""}`)
+		case strings.Contains(last, "checks failed"):
+			msg = call("edit_file", `{"path": "greet.go", "old": "\"helo\"", "new": "\"hello\""}`)
+		default:
+			msg = map[string]any{"role": "assistant", "content": "Hello now returns hello."}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": msg, "finish_reason": "stop"}},
+			"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10}})
+	}))
+	defer srv.Close()
+
+	repo := filepath.Join(tmp, "repo")
+	os.MkdirAll(repo, 0o755)
+	os.WriteFile(filepath.Join(repo, "greet.go"), []byte("package greet\n\nfunc Hello() string { return \"hi\" }\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-qm", "init"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	cfg := fmt.Sprintf(`{"agents": {"local": {"type": "openai", "base_url": %q, "model_id": "qwen3-coder:30b"}},
+		"roles": {"planner": "local", "worker": "local", "verifier": "local"},
+		"gates": [{"name": "spelling", "run": "grep -q 'return \"hello\"' greet.go"}]}`, srv.URL)
+	cfgPath := filepath.Join(tmp, "relay.json")
+	os.WriteFile(cfgPath, []byte(cfg), 0o644)
+
+	cmd := exec.Command(bin, "agent", "-c", cfgPath, "-C", repo, "make Hello return hello")
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("relay agent: %v\n%s", err, stderr.String())
+	}
+	got, _ := os.ReadFile(filepath.Join(repo, "greet.go"))
+	if !strings.Contains(string(got), `return "hello"`) {
+		t.Fatalf("greet.go:\n%s\nstderr:\n%s", got, stderr.String())
+	}
+	log := stderr.String()
+	t.Logf("relay agent output:\n%s%s", log, stdout.String())
+	for _, want := range []string{"harness relay", "[repair]", "-> grep func Hello", "!! [check]", "checks 2 run / 1 failed", "1 repaired"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, log)
+		}
+	}
+	if strings.TrimSpace(stdout.String()) != "Hello now returns hello." {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}

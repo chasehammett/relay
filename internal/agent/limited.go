@@ -26,6 +26,9 @@ func (l *Limited) Run(ctx context.Context, req Request) (Result, error) {
 	return l.Agent.Run(ctx, req)
 }
 
+// Unwrap returns the wrapped agent.
+func (l *Limited) Unwrap() Agent { return l.Agent }
+
 // Cap is the number of calls allowed at once.
 func (l *Limited) Cap() int { return cap(l.slots) }
 

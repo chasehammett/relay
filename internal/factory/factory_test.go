@@ -220,14 +220,29 @@ func TestReworkEscalatesThroughTheCascade(t *testing.T) {
 	}
 }
 
-// Past the rework limit the item fails; enough failures stop the line.
-func TestReworkLimitAndAndon(t *testing.T) {
+// Past the rework limit the item fails, with the reason.
+func TestReworkLimit(t *testing.T) {
 	bp := zstackLine()
 	bp.Stages[2].MaxRework = 1
-	bp.StopAfterFailures = 2
 	small := answers("brief")
 	big := answers("Still wrong.\nVERDICT: FAIL")
 	r := newRig(t, bp, map[string]*scripted{"small": small, "big": big})
+	a, _ := r.f.Add("First", "")
+	if err := r.idle(t); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.f.Store.Get(a.ID)
+	if got.Status != Failed || !strings.Contains(got.Reason, "rework limit is 1") || len(r.relay.jobs) != 2 {
+		t.Errorf("%s %q after %d builds", got.Status, got.Reason, len(r.relay.jobs))
+	}
+}
+
+// Enough failures in a row stop the line in front of the next item. One
+// station with WIP 1 makes the order certain: items run one at a time.
+func TestAndonStopsTheLine(t *testing.T) {
+	bp := config.Factory{WIP: 1, StopAfterFailures: 2, Stages: []config.Stage{
+		{Name: "review", Kind: config.StageAgent, Agent: "big", Pass: config.PassVerdict}}}
+	r := newRig(t, bp, map[string]*scripted{"big": answers("Wrong.\nVERDICT: FAIL")})
 	a, _ := r.f.Add("First", "")
 	b, _ := r.f.Add("Second", "")
 	c, _ := r.f.Add("Third", "")
@@ -236,15 +251,12 @@ func TestReworkLimitAndAndon(t *testing.T) {
 		t.Fatalf("want the line stopped, got %v", err)
 	}
 	for _, id := range []string{a.ID, b.ID} {
-		got, _ := r.f.Store.Get(id)
-		if got.Status != Failed || !strings.Contains(got.Reason, "rework limit is 1") {
-			t.Errorf("%s: %s %q", id, got.Status, got.Reason)
+		if got, _ := r.f.Store.Get(id); got.Status != Failed {
+			t.Errorf("%s: %s", id, got.Status)
 		}
 	}
-	// The third item never got a build: the line stopped in front of it.
-	got, _ := r.f.Store.Get(c.ID)
-	if got.Status == Done || got.Status == Failed {
-		t.Errorf("third item should not have finished, it is %s", got.Status)
+	if got, _ := r.f.Store.Get(c.ID); got.Status != Queued || len(got.History) != 0 {
+		t.Errorf("the third item should never have started: %s, %d visits", got.Status, len(got.History))
 	}
 	r.f.Start()
 	if stopped, _ := r.f.Line(); stopped {

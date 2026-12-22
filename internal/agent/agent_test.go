@@ -164,8 +164,13 @@ func TestBedrockShellDisabled(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
 		t.Fatal("run_command executed while AllowShell=false")
 	}
-	if n := len(fc.calls[0].ToolConfig.Tools); n != 3 {
-		t.Fatalf("offered %d tools, want 3 without shell", n)
+	for _, tl := range fc.calls[0].ToolConfig.Tools {
+		if spec, ok := tl.(*types.ToolMemberToolSpec); ok && aws.ToString(spec.Value.Name) == "run_command" {
+			t.Fatal("run_command offered without allow_shell")
+		}
+	}
+	if n := len(fc.calls[0].ToolConfig.Tools); n != len(toolSpecs(false)) {
+		t.Fatalf("offered %d tools, want %d without shell", n, len(toolSpecs(false)))
 	}
 }
 

@@ -20,8 +20,9 @@ type Server struct {
 	Agent   string `json:"agent"` // the relay agent name
 	Model   Model  `json:"model"`
 	Port    int    `json:"port"`
-	GPU     int    `json:"gpu"`   // vLLM: device index; -1 for Ollama
-	Slots   int    `json:"slots"` // requests the server works on at once
+	GPU     int    `json:"gpu"`     // vLLM: device index; -1 for Ollama
+	Slots   int    `json:"slots"`   // requests the server works on at once
+	Context int    `json:"context"` // context window the server is set to, in tokens
 	BaseURL string `json:"base_url"`
 }
 
@@ -80,7 +81,8 @@ func Choose(hw Hardware, o Options) (Plan, error) {
 	}
 	for _, s := range p.Servers {
 		p.Agents[s.Agent] = config.AgentSpec{Type: "openai", BaseURL: s.BaseURL, ModelID: modelName(backend, s.Model),
-			Provider: backend, MaxConcurrency: s.Slots, MaxTurns: 60, MaxTokens: 8192, TimeoutMinutes: 45}
+			Provider: backend, MaxConcurrency: s.Slots, MaxTurns: 60, MaxTokens: 8192, TimeoutMinutes: 45,
+			ContextTokens: s.Context}
 	}
 	return p, nil
 }
@@ -148,7 +150,7 @@ func (p *Plan) planVLLM(hw Hardware, o Options, host string) error {
 		return err
 	}
 	p.Servers = append(p.Servers, Server{Agent: "local-big", Model: big, Port: 8000, GPU: 0, Slots: 16,
-		BaseURL: fmt.Sprintf("http://%s:8000/v1", host)})
+		Context: vllmContext(big), BaseURL: fmt.Sprintf("http://%s:8000/v1", host)})
 	p.Small, p.Big = "local-big", "local-big"
 	if len(gpus) > 1 {
 		small, err := pick(VLLM, o.Small, fits(VLLM, gpus[1].MemGiB), false)
@@ -156,7 +158,7 @@ func (p *Plan) planVLLM(hw Hardware, o Options, host string) error {
 			return err
 		}
 		p.Servers = append(p.Servers, Server{Agent: "local-small", Model: small, Port: 8001, GPU: 1, Slots: 16,
-			BaseURL: fmt.Sprintf("http://%s:8001/v1", host)})
+			Context: vllmContext(small), BaseURL: fmt.Sprintf("http://%s:8001/v1", host)})
 		p.Small = "local-small"
 	} else {
 		p.Notes = append(p.Notes, "One GPU: one vLLM server takes every station. The cascade still helps if you add a stronger API agent as its last entry.")
@@ -188,24 +190,25 @@ func (p *Plan) planOllama(hw Hardware, o Options, host string) error {
 	if err != nil {
 		return err
 	}
-	slots := 4
+	slots, ctxLen := 4, 32768
 	if mem < 24 {
-		slots = 2
+		slots, ctxLen = 2, 16384
 	}
 	base := fmt.Sprintf("http://%s:11434/v1", host)
-	p.Servers = append(p.Servers, Server{Agent: "local-big", Model: big, Port: 11434, GPU: -1, Slots: slots, BaseURL: base})
+	p.Servers = append(p.Servers, Server{Agent: "local-big", Model: big, Port: 11434, GPU: -1, Slots: slots, Context: ctxLen, BaseURL: base})
 	p.Small, p.Big = "local-big", "local-big"
 	small, err := pick(Ollama, o.Small, fit, false)
 	if err == nil && small.ID != big.ID && small.OllamaMemGiB+big.OllamaMemGiB <= mem {
-		p.Servers = append(p.Servers, Server{Agent: "local-small", Model: small, Port: 11434, GPU: -1, Slots: slots, BaseURL: base})
+		p.Servers = append(p.Servers, Server{Agent: "local-small", Model: small, Port: 11434, GPU: -1, Slots: slots, Context: ctxLen, BaseURL: base})
 		p.Small = "local-small"
 	} else if o.Small != "" && err == nil && small.ID != big.ID {
 		p.Notes = append(p.Notes, fmt.Sprintf("%s and %s do not both fit in %d GiB, so one model takes every station.", small.Name, big.Name, mem))
 	}
 	p.Files[".relay/serve/ollama.env"] = fmt.Sprintf(
-		"# Ollama runs one request per model at a time unless told otherwise.\nOLLAMA_NUM_PARALLEL=%d\nOLLAMA_MAX_LOADED_MODELS=%d\nOLLAMA_KEEP_ALIVE=30m\n",
-		slots, len(p.Servers))
-	start := fmt.Sprintf("OLLAMA_NUM_PARALLEL=%d OLLAMA_MAX_LOADED_MODELS=%d ollama serve   # or set these in the Ollama service", slots, len(p.Servers))
+		"# Ollama runs one request per model at a time unless told otherwise.\nOLLAMA_NUM_PARALLEL=%d\nOLLAMA_MAX_LOADED_MODELS=%d\nOLLAMA_KEEP_ALIVE=30m\n"+
+			"# Below 24 GiB of VRAM Ollama defaults to a 4K context and silently cuts longer prompts.\nOLLAMA_CONTEXT_LENGTH=%d\n",
+		slots, len(p.Servers), ctxLen)
+	start := fmt.Sprintf("OLLAMA_NUM_PARALLEL=%d OLLAMA_MAX_LOADED_MODELS=%d OLLAMA_CONTEXT_LENGTH=%d ollama serve   # or set these in the Ollama service", slots, len(p.Servers), ctxLen)
 	p.Commands = append(p.Commands, start)
 	for _, s := range p.Servers {
 		p.Commands = append(p.Commands, "ollama pull "+s.Model.OllamaTag)
@@ -240,4 +243,18 @@ func vllmCompose(ss []Server) string {
 		}
 	}
 	return b.String()
+}
+
+// vllmContext is the window a vLLM server is started with: its
+// --max-model-len, or 32768 when the recipe does not set one.
+func vllmContext(m Model) int {
+	for i, a := range m.VLLMArgs {
+		if a == "--max-model-len" && i+1 < len(m.VLLMArgs) {
+			var n int
+			if _, err := fmt.Sscanf(m.VLLMArgs[i+1], "%d", &n); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 32768
 }

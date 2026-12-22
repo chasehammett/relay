@@ -57,6 +57,7 @@ type Step struct {
 	Stage    string    `json:"stage"`
 	Visit    int       `json:"visit"` // 1-based
 	Agent    string    `json:"agent,omitempty"`
+	Harness  string    `json:"harness,omitempty"` // the agent loop: relay, claude-code, codex, cli
 	Started  time.Time `json:"started"`
 	Ended    time.Time `json:"ended,omitempty"`
 	Result   string    `json:"result,omitempty"` // pass, fail, error, approved, rejected

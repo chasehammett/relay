@@ -242,6 +242,7 @@ func (f *Foreman) schedule(ctx context.Context) {
 		who := st.Kind
 		if ag != nil {
 			step.Agent, who = ag.Name(), ag.Name()
+			step.Harness = agent.HarnessOf(ag)
 		}
 		started, err := f.Store.Update(it.ID, func(x *Item) error {
 			if x.Status != Queued || x.Stage != st.Name {

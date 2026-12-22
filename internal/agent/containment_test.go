@@ -23,14 +23,14 @@ func TestSymlinkCannotEscapeCheckout(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, path := range []string{"link/secret.txt", "direct", "link"} {
-		if out, err := execTool(ctx, root, "read_file", map[string]any{"path": path}, false, 0, nil); err == nil || strings.Contains(out, "SECRET") {
+		if out, err := execTool(ctx, root, "read_file", map[string]any{"path": path}, toolConfig{}); err == nil || strings.Contains(out, "SECRET") {
 			t.Errorf("read_file %s escaped: %q %v", path, out, err)
 		}
 	}
-	if _, err := execTool(ctx, root, "list_files", map[string]any{"path": "link"}, false, 0, nil); err == nil {
+	if _, err := execTool(ctx, root, "list_files", map[string]any{"path": "link"}, toolConfig{}); err == nil {
 		t.Error("list_files followed a symlink out of the checkout")
 	}
-	if _, err := execTool(ctx, root, "write_file", map[string]any{"path": "link/new/planted.txt", "content": "x"}, false, 0, nil); err == nil {
+	if _, err := execTool(ctx, root, "write_file", map[string]any{"path": "link/new/planted.txt", "content": "x"}, toolConfig{}); err == nil {
 		t.Error("write_file through a symlink was allowed")
 	}
 	if _, err := os.Stat(filepath.Join(outside, "new")); err == nil {
@@ -39,7 +39,7 @@ func TestSymlinkCannotEscapeCheckout(t *testing.T) {
 	// Links that stay inside the checkout still work.
 	os.WriteFile(filepath.Join(root, "real.txt"), []byte("ok"), 0o644)
 	os.Symlink("real.txt", filepath.Join(root, "alias.txt"))
-	if out, err := execTool(ctx, root, "read_file", map[string]any{"path": "alias.txt"}, false, 0, nil); err != nil || out != "ok" {
+	if out, err := execTool(ctx, root, "read_file", map[string]any{"path": "alias.txt"}, toolConfig{}); err != nil || out != "ok" {
 		t.Fatalf("an internal link should work: %q %v", out, err)
 	}
 }

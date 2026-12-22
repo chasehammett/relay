@@ -8,12 +8,13 @@ import (
 
 // StageStats summarises one stage, or one agent within a stage.
 type StageStats struct {
-	Stage  string `json:"stage"`
-	Agent  string `json:"agent,omitempty"`
-	Visits int    `json:"visits"`
-	Passed int    `json:"passed"`
-	Failed int    `json:"failed"`
-	Errors int    `json:"errors"`
+	Stage   string `json:"stage"`
+	Agent   string `json:"agent,omitempty"`
+	Harness string `json:"harness,omitempty"`
+	Visits  int    `json:"visits"`
+	Passed  int    `json:"passed"`
+	Failed  int    `json:"failed"`
+	Errors  int    `json:"errors"`
 	// SentBack counts passes a later station rejected, sending the item back
 	// here: the work looked done and was not. A cheap model with a high pass
 	// rate and many sent back is not as good as it looks.
@@ -70,7 +71,7 @@ func Compute(items []*Item, stages []string) Stats {
 			k := [2]string{h.Stage, h.Agent}
 			a, ok := perAgent[k]
 			if !ok {
-				a = &StageStats{Stage: h.Stage, Agent: h.Agent}
+				a = &StageStats{Stage: h.Stage, Agent: h.Agent, Harness: h.Harness}
 				perAgent[k] = a
 			}
 			stageEntry(per, h.Stage).add(h, sent[i])

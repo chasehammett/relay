@@ -37,7 +37,8 @@ var Catalog = []Model{
 	{ID: "gpt-oss-20b", Name: "gpt-oss 20B", License: "Apache-2.0", Tier: 2,
 		Notes:     "Reasoning model with native MXFP4 weights; about 16 GB.",
 		OllamaTag: "gpt-oss:20b", OllamaMemGiB: 16,
-		VLLMRepo: "openai/gpt-oss-20b", VLLMMemGiB: 20, ToolsParser: "openai"},
+		VLLMRepo: "openai/gpt-oss-20b", VLLMMemGiB: 20, ToolsParser: "openai",
+		VLLMArgs: []string{"--max-model-len", "32768"}},
 	{ID: "qwen3-coder-30b", Name: "Qwen3-Coder 30B-A3B Instruct", License: "Apache-2.0", Tier: 3,
 		Notes:     "Mixture of experts, 3.3B active: strong agentic coder that runs fast for its size.",
 		OllamaTag: "qwen3-coder:30b", OllamaMemGiB: 22,
@@ -46,7 +47,8 @@ var Catalog = []Model{
 	{ID: "gpt-oss-120b", Name: "gpt-oss 120B", License: "Apache-2.0", Tier: 4,
 		Notes:     "The strongest open model here; one 80 GB GPU.",
 		OllamaTag: "gpt-oss:120b", OllamaMemGiB: 70,
-		VLLMRepo: "openai/gpt-oss-120b", VLLMMemGiB: 80, ToolsParser: "openai"},
+		VLLMRepo: "openai/gpt-oss-120b", VLLMMemGiB: 80, ToolsParser: "openai",
+		VLLMArgs: []string{"--max-model-len", "65536"}},
 }
 
 // Find returns a catalog entry by id.

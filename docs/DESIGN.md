@@ -185,6 +185,8 @@ None of these were caught by the original unit tests. The first two were caught 
 | `model_id`, `region`, `profile`, `max_turns`, `max_tokens`, `allow_shell`, `price_*_per_mtok` | | Bedrock agent |
 | `shell_env` | none | extra environment variables `run_command` may see; by default only PATH, HOME, locale, proxy and toolchain variables |
 | `model_id`, `base_url`, `api_key_env`, `provider`, `headers`, plus the tool and price fields | `base_url` defaults to OpenAI; `api_key_env` defaults to `OPENAI_API_KEY` there | OpenAI-compatible agent |
+| `harness`, `context_tokens`, `max_checks` | `relay`, 32768 (128000 Bedrock), 2 | the agent loop for an `openai` agent, the model's window, in-loop check runs; see [HARNESS.md](HARNESS.md) |
+| `max_concurrency` | none | calls to this agent in flight at once, across every role and station |
 | `routing.pool` | `[roles.worker]` | workers to spread tasks across |
 | `routing.rotate_on_retry` | false | each retry goes to the next pool member |
 | `routing.by_difficulty` | none | `{"hard": "agent"}`; levels are easy, medium, hard |
@@ -228,6 +230,14 @@ The factory (`internal/factory/`) runs work items through stations. One station 
 - **Shared limits.** Concurrency limits belong to agents, not stations, because the scarce resource is the model server. One shared `Builder` (`internal/config/build.go`) gives every role and station that names an agent the same instance and the same limit.
 
 The workspace's git lock moved from one run to the whole repository (`rootLock` in `internal/workspace/repo.go`), because the factory runs several items' pipelines on one checkout at once.
+
+### 21. One harness for every API model
+
+Before, the Bedrock and OpenAI adapters each had their own tool loop. Now there is one (`run` in `internal/agent/harness.go`), and an adapter only translates a turn. Every improvement therefore reaches every provider, and the loop can be tested without any API (`TestHarnessRecoversAndFinishes` drives it with a scripted model). Four choices:
+- **Repair is narrow on purpose.** Text is only taken as a tool call when it names a real tool, so a JSON answer from the planner or verifier is never mistaken for one. A repaired call is counted, so the stats show how often a model needed it.
+- **Compaction keeps the structure.** Eliding output in place keeps every call paired with its result, which every provider requires. Summarizing is the second resort, and dropping old exchanges the third.
+- **The in-loop check is advice.** The pipeline runs the gates again after the call, and only that run decides. A harness bug can cost time but can never land bad work.
+- **Other harnesses are CLI agents.** Claude Code and Codex on a local model are CLI agents with generated commands and environment. The model server is unchanged, and cost comes from relay's own prices.
 
 ## Known limitations
 

@@ -51,6 +51,20 @@ type AgentSpec struct {
 	// (OLLAMA_NUM_PARALLEL, or vLLM's --max-num-seqs) so relay keeps a local
 	// server's batch full without queueing past it. 0: no limit.
 	MaxConcurrency int `json:"max_concurrency,omitempty"`
+
+	// Harness is the agent loop that drives an openai agent's model:
+	// "relay" (default, relay's own loop), "claude-code" (Claude Code pointed
+	// at the server's Anthropic Messages endpoint) or "codex" (Codex pointed
+	// at its Responses endpoint). See docs/HARNESS.md.
+	Harness string `json:"harness,omitempty"`
+	// ContextTokens is the model's context window, so relay's harness
+	// compacts the conversation before it fills. Default 32768 for openai
+	// agents, 128000 for bedrock.
+	ContextTokens int `json:"context_tokens,omitempty"`
+	// MaxChecks is how many times relay's harness runs the gates inside one
+	// worker call and hands failures back before returning. Default 2;
+	// negative turns it off.
+	MaxChecks int `json:"max_checks,omitempty"`
 }
 
 // DefaultOpenAIURL is used when an openai agent sets no base_url.

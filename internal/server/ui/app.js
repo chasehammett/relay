@@ -365,7 +365,8 @@ function viewModels() {
         h("tbody", {}, st.agents.map((a) => h("tr", {},
           h("td", {}, h("strong", {}, a.name), h("div", { class: "hint" }, (used[a.name] || ["unused"]).join(", "))),
           h("td", {}, a.type === "cli" ? h("code", {}, (a.command || []).join(" ")) : h("code", {}, a.model_id)),
-          h("td", {}, a.type === "openai" ? h("code", {}, a.base_url || "api.openai.com") : a.type),
+          h("td", {}, a.type === "openai" ? h("code", {}, a.base_url || "api.openai.com") : a.type,
+            h("div", { class: "hint" }, a.type === "cli" ? "its own harness" : "harness: " + (a.harness || "relay"))),
           h("td", {}, a.max_concurrency || "∞"),
           h("td", {}, h("button", { class: "small", onclick: () => editAgent(a) }, "Edit"))))))),
     h("div", { class: "section" }, h("h3", { style: "margin-top:0" }, "Roles inside a relay build"),
@@ -408,6 +409,9 @@ function editAgent(a) {
     h("div", { class: "row grid" }, h("div", {}, h("label", {}, "Name"), inp("name", "local-big")), h("div", {}, h("label", {}, "Type"), type)),
     h("div", { class: "row grid" }, h("div", {}, h("label", {}, "Model id"), inp("model_id", "qwen3-coder:30b")), h("div", {}, h("label", {}, "Max concurrent calls"), inp("max_concurrency", "4", true))),
     h("div", { class: "row" }, h("label", {}, "Base URL (openai type)"), inp("base_url", "http://localhost:8000/v1")),
+    h("div", { class: "row grid" },
+      h("div", {}, h("label", {}, "Harness (openai type)"), (f.harness = h("select", {}, ["relay", "claude-code", "codex"].map((x) => h("option", { value: x, selected: (a.harness || "relay") === x }, x))))),
+      h("div", {}, h("label", {}, "Context window (tokens)"), inp("context_tokens", "32768", true))),
     h("div", { class: "row" }, h("label", {}, "API key environment variable (never the key itself)"), inp("api_key_env", "OPENROUTER_API_KEY")),
     h("div", { class: "row" }, h("label", {}, "Command (cli type, space separated)"), (f.command = h("input", { value: (a.command || []).join(" "), placeholder: "claude -p" }))),
   ];
@@ -418,8 +422,10 @@ function editAgent(a) {
     spec.type = type.value;
     for (const k of ["model_id", "base_url", "api_key_env"]) { const v = f[k].value.trim(); if (v) spec[k] = v; else delete spec[k]; }
     const mc = Number(f.max_concurrency.value); if (mc > 0) spec.max_concurrency = mc; else delete spec.max_concurrency;
+    const ct = Number(f.context_tokens.value); if (ct > 0) spec.context_tokens = ct; else delete spec.context_tokens;
+    if (f.harness.value !== "relay") spec.harness = f.harness.value; else delete spec.harness;
     const cmd = f.command.value.trim(); if (spec.type === "cli") spec.command = cmd.split(/\s+/); else delete spec.command;
-    if (spec.type !== "openai") { delete spec.base_url; delete spec.api_key_env; }
+    if (spec.type !== "openai") { delete spec.base_url; delete spec.api_key_env; delete spec.harness; }
     const name = isNew ? f.name.value.trim() : a.name;
     if (!name) throw new Error("A name is required");
     await api("PUT", "/api/config/agents/" + encodeURIComponent(name), spec);
@@ -433,8 +439,8 @@ function viewStats() {
   const tile = (v, l) => h("div", { class: "tile" }, h("div", { class: "v" }, v), h("div", { class: "l" }, l));
   const bar = (r) => h("div", { class: "bar", title: pct(r) }, h("i", { style: `width:${Math.round(r * 100)}%` }));
   const table = (rows, withAgent) => h("table", {},
-    h("thead", {}, h("tr", {}, h("th", {}, "Station"), withAgent ? h("th", {}, "Agent") : null, h("th", {}, "Visits"), h("th", {}, "Pass rate"), h("th", {}, "Fail"), h("th", { title: "passed here, then a later station sent the item back" }, "Sent back"), h("th", {}, "Errors"), h("th", {}, "Avg time"), h("th", {}, "Cost"), h("th", {}, "Tokens"))),
-    h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, r.stage), withAgent ? h("td", {}, r.agent || "–") : null, h("td", {}, r.visits),
+    h("thead", {}, h("tr", {}, h("th", {}, "Station"), withAgent ? h("th", {}, "Agent") : null, withAgent ? h("th", {}, "Harness") : null, h("th", {}, "Visits"), h("th", {}, "Pass rate"), h("th", {}, "Fail"), h("th", { title: "passed here, then a later station sent the item back" }, "Sent back"), h("th", {}, "Errors"), h("th", {}, "Avg time"), h("th", {}, "Cost"), h("th", {}, "Tokens"))),
+    h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, r.stage), withAgent ? h("td", {}, r.agent || "–") : null, withAgent ? h("td", {}, r.harness || "–") : null, h("td", {}, r.visits),
       h("td", {}, r.passed + r.failed ? h("div", { style: "display:flex;gap:8px;align-items:center" }, bar(r.pass_rate), pct(r.pass_rate)) : "–"),
       h("td", {}, r.failed), h("td", { class: r.sent_back ? "rework" : "" }, r.sent_back || 0), h("td", {}, r.errors), h("td", {}, r.visits ? dur(r.avg_ns) : "–"), h("td", {}, money(r.cost_usd)), h("td", {}, (r.tokens || 0).toLocaleString())))));
   return h("div", {},
@@ -443,7 +449,7 @@ function viewStats() {
       tile(s.done ? money(s.cost_per_done_usd) : "–", "cost per item done"), tile(money(s.total_cost_usd), "metered spend")),
     h("div", { class: "section" }, h("h3", { style: "margin-top:0" }, "By station"), table(s.stages, false)),
     h("div", { class: "section" }, h("h3", { style: "margin-top:0" }, "By station and agent"),
-      h("p", { class: "hint" }, "Compare models at the same station. A cheap model that passes often and is rarely sent back earns the first slot of the cascade."), table(s.by_agent, true)));
+      h("p", { class: "hint" }, "Compare models and harnesses at the same station. A cheap model that passes often and is rarely sent back earns the first slot of the cascade."), table(s.by_agent, true)));
 }
 
 // ---------- token ----------

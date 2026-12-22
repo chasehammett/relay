@@ -102,7 +102,7 @@ func TestOpenAIToolLoop(t *testing.T) {
 	}
 
 	first := f.requests[0]
-	if first.Model != "gpt-x" || first.MaxTokens != 4096 || len(first.Tools) != 4 || first.Tools[0].Type != "function" {
+	if first.Model != "gpt-x" || first.MaxTokens != 4096 || len(first.Tools) != len(toolSpecs(true)) || first.Tools[0].Type != "function" {
 		t.Fatalf("first request %+v", first)
 	}
 	if first.Messages[0].Role != "system" || *first.Messages[1].Content != "do it" {
@@ -148,7 +148,7 @@ func TestOpenAILocalServerNeedsNoKeyOrShell(t *testing.T) {
 	if f.headers[0].Get("Authorization") != "" {
 		t.Error("sent an Authorization header with no key configured")
 	}
-	if len(f.requests[0].Tools) != 3 || f.requests[0].MaxTokens != 0 {
+	if len(f.requests[0].Tools) != len(toolSpecs(false)) || f.requests[0].MaxTokens != 0 {
 		t.Errorf("tools %d, max_tokens %d", len(f.requests[0].Tools), f.requests[0].MaxTokens)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {

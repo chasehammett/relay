@@ -28,6 +28,21 @@ type CLI struct {
 	// "claude-json" parses Claude Code's --output-format json result for the
 	// answer, the cost and the token counts.
 	Output string
+	// Price, if set, replaces whatever cost the CLI reported with one from
+	// its token counts: Claude Code driving a local model would otherwise
+	// price it as a Claude model.
+	Price func(in, out int64) float64
+	// HarnessName is the agent loop this CLI is (claude-code, codex), for
+	// stats; empty for an ordinary CLI agent.
+	HarnessName string
+}
+
+// Harness implements Harnessed.
+func (c *CLI) Harness() string {
+	if c.HarnessName != "" {
+		return c.HarnessName
+	}
+	return "cli"
 }
 
 func (c *CLI) Name() string { return c.ID }
@@ -79,6 +94,9 @@ func (c *CLI) Run(ctx context.Context, req Request) (Result, error) {
 			return res, fmt.Errorf("agent %s: %w", c.ID, err)
 		}
 		parsed.Duration = res.Duration
+		if c.Price != nil {
+			parsed.CostUSD = c.Price(parsed.InputTokens, parsed.OutputTokens)
+		}
 		return parsed, nil
 	}
 	return res, nil

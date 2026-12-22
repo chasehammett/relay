@@ -36,6 +36,12 @@ type OpenAI struct {
 	AllowShell   bool
 	CmdTimeout   time.Duration
 	ShellEnv     []string // extra variables run_command may see
+	// ContextTokens is the model's context window; the harness compacts the
+	// conversation before it fills. 0 means 32768.
+	ContextTokens int
+	// MaxChecks is how many times Request.Check may send a finished attempt
+	// back; 0 means 2, negative turns checks off.
+	MaxChecks int
 }
 
 func (o *OpenAI) Name() string { return o.ID }
@@ -48,6 +54,9 @@ func (o *OpenAI) Provider() string {
 	return "openai"
 }
 func (o *OpenAI) Model() string { return o.ModelID }
+
+// Harness implements Harnessed: relay's own loop.
+func (o *OpenAI) Harness() string { return "relay" }
 
 // Wire types: only the fields relay uses.
 type chatMessage struct {
@@ -95,77 +104,70 @@ type chatResponse struct {
 
 func text(s string) *string { return &s }
 
-func (o *OpenAI) tools() []chatTool {
-	var out []chatTool
-	for _, s := range toolSpecs(o.AllowShell) {
+func (o *OpenAI) harness() harness {
+	return harness{name: o.ID, maxTurns: o.MaxTurns, contextTokens: o.ContextTokens, maxChecks: o.MaxChecks,
+		toolsCfg: toolConfig{allowShell: o.AllowShell, timeout: o.CmdTimeout, shellEnv: o.ShellEnv}, price: o.price}
+}
+
+// Run hands the request to relay's harness; turn is this adapter's part.
+func (o *OpenAI) Run(ctx context.Context, req Request) (Result, error) {
+	return o.harness().run(ctx, o, req)
+}
+
+func (o *OpenAI) price(in, out int64) float64 {
+	return float64(in)*o.PriceInMTok/1e6 + float64(out)*o.PriceOutMTok/1e6
+}
+
+// turn sends the conversation as Chat Completions messages.
+func (o *OpenAI) turn(ctx context.Context, system string, msgs []hMsg, tools []toolSpec) (hTurn, error) {
+	wire := []chatMessage{{Role: "system", Content: text(system)}}
+	for _, m := range msgs {
+		switch m.Role {
+		case "assistant":
+			cm := chatMessage{Role: "assistant", Content: text(m.Text)}
+			for _, c := range m.Calls {
+				tc := chatToolCall{ID: c.ID, Type: "function"}
+				tc.Function.Name, tc.Function.Arguments = c.Name, c.Args
+				if strings.TrimSpace(tc.Function.Arguments) == "" {
+					tc.Function.Arguments = "{}"
+				}
+				cm.ToolCalls = append(cm.ToolCalls, tc)
+			}
+			wire = append(wire, cm)
+		case "tool":
+			wire = append(wire, chatMessage{Role: "tool", ToolCallID: m.CallID, Content: text(m.Text)})
+		default:
+			wire = append(wire, chatMessage{Role: "user", Content: text(m.Text)})
+		}
+	}
+	body := chatRequest{Model: o.ModelID, Messages: wire, MaxTokens: o.MaxTokens}
+	for _, s := range tools {
 		var t chatTool
 		t.Type = "function"
 		t.Function.Name, t.Function.Description, t.Function.Parameters = s.Name, s.Description, s.Schema
-		out = append(out, t)
+		body.Tools = append(body.Tools, t)
 	}
-	return out
-}
-
-func (o *OpenAI) Run(ctx context.Context, req Request) (Result, error) {
-	start := time.Now()
-	var res Result
-	finish := func(err error) (Result, error) {
-		res.Duration = time.Since(start)
-		res.CostUSD = o.cost(res)
-		return res, err
-	}
-	maxTurns := o.MaxTurns
-	if maxTurns <= 0 {
-		maxTurns = 60
-	}
-	msgs := []chatMessage{
-		{Role: "system", Content: text(bedrockSystem)},
-		{Role: "user", Content: text(req.Prompt)},
-	}
-	tools := o.tools()
-	for turn := 0; turn < maxTurns; turn++ {
-		resp, err := o.complete(ctx, chatRequest{Model: o.ModelID, Messages: msgs, Tools: tools, MaxTokens: o.MaxTokens})
-		if err != nil {
-			return finish(fmt.Errorf("agent %s: %w", o.ID, err))
-		}
-		res.InputTokens += resp.Usage.PromptTokens
-		res.OutputTokens += resp.Usage.CompletionTokens
-		if req.Spend != nil {
-			if err := req.Spend(o.cost(res)); err != nil {
-				return finish(fmt.Errorf("agent %s: stopped after turn %d: %w", o.ID, turn+1, err))
-			}
-		}
-		if len(resp.Choices) == 0 {
-			return finish(fmt.Errorf("agent %s: response had no choices", o.ID))
-		}
-		msg := resp.Choices[0].Message
-		msg.Role = "assistant"
-		msgs = append(msgs, msg)
-		if len(msg.ToolCalls) == 0 {
-			if msg.Content != nil {
-				res.Output = *msg.Content
-			}
-			return finish(nil)
-		}
-		for _, call := range msg.ToolCalls {
-			msgs = append(msgs, chatMessage{Role: "tool", ToolCallID: call.ID, Content: text(o.runTool(ctx, req.Dir, call))})
-		}
-	}
-	return finish(fmt.Errorf("agent %s: hit max turns (%d)", o.ID, maxTurns))
-}
-
-func (o *OpenAI) runTool(ctx context.Context, dir string, call chatToolCall) string {
-	var in map[string]any
-	if strings.TrimSpace(call.Function.Arguments) != "" {
-		if err := json.Unmarshal([]byte(call.Function.Arguments), &in); err != nil {
-			return "error: arguments are not valid JSON: " + err.Error()
-		}
-	}
-	out, err := execTool(ctx, dir, call.Function.Name, in, o.AllowShell, o.CmdTimeout, o.ShellEnv)
+	resp, err := o.complete(ctx, body)
 	if err != nil {
-		return "error: " + err.Error()
+		return hTurn{}, err
 	}
-	return Tail(out, 30000)
+	t := hTurn{InTokens: resp.Usage.PromptTokens, OutTokens: resp.Usage.CompletionTokens}
+	if len(resp.Choices) == 0 {
+		return t, fmt.Errorf("response had no choices")
+	}
+	ch := resp.Choices[0]
+	if ch.Message.Content != nil {
+		t.Text = *ch.Message.Content
+	}
+	t.Truncated = ch.FinishReason == "length"
+	for i, c := range ch.Message.ToolCalls {
+		id := c.ID
+		if id == "" { // some local servers omit ids; the reply must still pair up
+			id = fmt.Sprintf("call_%d", i+1)
+		}
+		t.Calls = append(t.Calls, hCall{ID: id, Name: c.Function.Name, Args: c.Function.Arguments})
+	}
+	return t, nil
 }
 
 func (o *OpenAI) complete(ctx context.Context, body chatRequest) (*chatResponse, error) {
@@ -206,8 +208,4 @@ func (o *OpenAI) complete(ctx context.Context, body chatRequest) (*chatResponse,
 		return nil, fmt.Errorf("decoding response: %w", err)
 	}
 	return &out, nil
-}
-
-func (o *OpenAI) cost(r Result) float64 {
-	return float64(r.InputTokens)*o.PriceInMTok/1e6 + float64(r.OutputTokens)*o.PriceOutMTok/1e6
 }

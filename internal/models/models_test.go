@@ -55,6 +55,9 @@ func TestChooseVLLMOnTwoGPUs(t *testing.T) {
 			t.Errorf("compose lacks %s:\n%s", want, c)
 		}
 	}
+	if p.Agents["local-big"].ContextTokens != vllmContext(p.Servers[0].Model) {
+		t.Error("the agent's context should match --max-model-len")
+	}
 	a := p.Agents["local-small"]
 	if a.Type != "openai" || a.BaseURL != "http://localhost:8001/v1" || a.MaxConcurrency != 16 || a.ModelID != p.Servers[1].Model.ID {
 		t.Errorf("agent %+v", a)
@@ -75,8 +78,11 @@ func TestChooseOllamaOnALaptop(t *testing.T) {
 			t.Errorf("%+v", s)
 		}
 	}
-	if !strings.Contains(p.Files[".relay/serve/ollama.env"], "OLLAMA_NUM_PARALLEL=4") {
-		t.Error("the env file should raise Ollama's parallel slots")
+	if env := p.Files[".relay/serve/ollama.env"]; !strings.Contains(env, "OLLAMA_NUM_PARALLEL=4") || !strings.Contains(env, "OLLAMA_CONTEXT_LENGTH=32768") {
+		t.Errorf("the env file should raise Ollama's parallel slots and context:\n%s", env)
+	}
+	if p.Agents[p.Big].ContextTokens != 32768 {
+		t.Errorf("the agent's context should match the server's: %d", p.Agents[p.Big].ContextTokens)
 	}
 	if len(p.Commands) < 2 || !strings.HasPrefix(p.Commands[1], "ollama pull ") {
 		t.Errorf("commands %v", p.Commands)

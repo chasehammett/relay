@@ -137,7 +137,7 @@ func (p *Pipeline) callOnce(ctx context.Context, a agent.Agent, c callInfo) (age
 	}
 	id := p.spend.start()
 	defer p.spend.end(id)
-	req := agent.Request{Role: c.role, Task: c.task, Prompt: c.prompt, Dir: c.dir}
+	req := agent.Request{Role: c.role, Task: c.task, Prompt: c.prompt, Dir: c.dir, Check: c.check}
 	if p.Cfg.BudgetUSD > 0 {
 		// Checked after every model turn, counting what other calls running
 		// right now have spent so far, so a long tool loop or several

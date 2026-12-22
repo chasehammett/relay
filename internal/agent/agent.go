@@ -5,8 +5,12 @@
 //	cli.go            any headless CLI agent: Claude Code, Codex, OpenCode, Aider
 //	bedrock.go        any Amazon Bedrock Converse model, e.g. Ergo, Claude, Nova, Kimi
 //	openai.go         any OpenAI-compatible server: OpenAI, OpenRouter, Groq, Ollama, vLLM
+//	harness.go        relay's agent loop for API models: turns, repair, checks
 //	tools.go          the sandboxed file and shell tools API-driven models call
-//	bedrock_tools.go  translating those tools to and from the Bedrock API
+//	search.go         edit_file, grep and find_files
+//	repair.go         recovering tool calls open models get slightly wrong
+//	context.go        keeping a long task inside the model's context window
+//	bedrock_tools.go  translating the conversation to and from the Bedrock API
 package agent
 
 import (
@@ -27,6 +31,13 @@ type Request struct {
 	// every turn. A non-nil error stops the call there; the agent returns it
 	// wrapped. This is how a budget holds inside a long tool loop.
 	Spend func(costUSD float64) error
+	// Check, if set, runs the project's checks (build, tests) in Dir. relay's
+	// own harness calls it when the model says it is done after changing
+	// files, and hands a failure back to the model to fix, so most broken
+	// attempts are repaired inside one call. CLI agents ignore it.
+	Check func(ctx context.Context) (output string, ok bool)
+	// Trace, if set, receives each step of relay's harness as it happens.
+	Trace func(HarnessEvent)
 }
 
 // Timed limits every call to an agent to D. A call that hits the limit fails
@@ -45,6 +56,9 @@ func (t Timed) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	return res, err
 }
+
+// Unwrap returns the wrapped agent.
+func (t Timed) Unwrap() Agent { return t.Agent }
 
 // Provider and Model pass through, so traces still describe the model.
 func (t Timed) Provider() string {
@@ -68,6 +82,8 @@ type Result struct {
 	InputTokens  int64
 	OutputTokens int64
 	CostUSD      float64
+	// Harness is what relay's own agent loop did; nil for CLI agents.
+	Harness *HarnessStats
 	// Agent is filled in by the orchestrator: the agent that actually
 	// answered, which differs from the one asked when a fallback was used.
 	Agent string
@@ -85,6 +101,28 @@ type Agent interface {
 type Describer interface {
 	Provider() string
 	Model() string
+}
+
+// Harnessed is implemented by agents that know which agent loop drives
+// them: "relay" for relay's own, or the CLI harness's name. The factory's
+// stats compare harnesses with it.
+type Harnessed interface {
+	Harness() string
+}
+
+// HarnessOf names the loop behind a, looking through wrappers.
+func HarnessOf(a Agent) string {
+	for a != nil {
+		if h, ok := a.(Harnessed); ok {
+			return h.Harness()
+		}
+		u, ok := a.(interface{ Unwrap() Agent })
+		if !ok {
+			return ""
+		}
+		a = u.Unwrap()
+	}
+	return ""
 }
 
 // Func adapts a plain function into an Agent. Used for tests and quick hooks.
