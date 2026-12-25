@@ -83,7 +83,7 @@ The demo uses scripted agents, so these numbers show that the machinery works. T
 
 ## The software factory
 
-![The control panel: stations as columns, items as cards, an inbox of items waiting for a decision](docs/img/factory-line.png)
+![The control panel working: live tool calls on each card, the floor activity feed, reviews sending builds back](docs/img/factory-live.gif)
 
 ```sh
 relay setup -write        # pick open-weight models that fit this machine (vLLM on NVIDIA, else Ollama) and wire them in
@@ -95,9 +95,16 @@ relay factory add "Add rate limiting to /login"
 - **Per-station models and a cascade.** A cheap model takes each station's first visit. When a later station sends an item back, the rework goes to the next model in the cascade, with the rejection as feedback.
 - **Flow control.** Each station has a WIP limit. Failed items in a row stop the line (an andon) before they burn through the queue. Any agent can carry a `max_concurrency` limit that matches its server's slots, which keeps a local vLLM or Ollama batch full.
 - **Your own hardware.** `relay setup` writes the vLLM compose file or the Ollama settings. Prompts put each station's fixed text first, so vLLM's prefix cache serves it across items.
-- **Panel.** Board, item history and documents, a blueprint editor, models and roles, and stats per station and per model. The stats include how often a model's pass was later sent back. The panel binds to loopback by default; anywhere else it requires a token. `relay desktop` opens the same panel in a native window.
+- **Panel.** The panel has five pages:
+  - **Line**: the board, with live tool calls on every card and a floor activity feed.
+  - **Item**: the history, rendered documents, the diff, and a live log.
+  - **Console**: run one agent on one task and watch the harness work, on its own branch.
+  - **Blueprint**: a diagram and an editor.
+  - **Models** and **Stats**: per station, model and harness, including how often a pass was later sent back.
 
-The keyless demo runs the whole line with stand-in models: `sh examples/factory-demo/demo.sh`. Details are in [docs/FACTORY.md](docs/FACTORY.md), and the model catalog, with sources, is in [docs/MODELS.md](docs/MODELS.md).
+  The panel is dark by default and follows your system's light mode. It binds to loopback by default; anywhere else it requires a token. `relay desktop` opens the same panel in a native window.
+
+The keyless demo runs the whole line against a scripted open model behind an OpenAI-compatible API, so every station goes through relay's harness: `sh examples/factory-demo/demo.sh`. Details are in [docs/FACTORY.md](docs/FACTORY.md), and the model catalog, with sources, is in [docs/MODELS.md](docs/MODELS.md).
 
 ## Use it
 
@@ -237,7 +244,7 @@ internal/factory/       the software factory: work items, blueprint stations, fo
 internal/models/        hardware detection, the open-weight model catalog, vLLM and Ollama setup
 internal/server/        the control panel: JSON API and the embedded web UI (ui/)
 docs/                   learn/ (start here), DESIGN.md, HARNESS.md, FACTORY.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
-examples/               keyless demos (script-agents, eval-demo, factory-demo), configs, a GitHub Actions workflow
+examples/               keyless demos (script-agents, eval-demo, factory-demo, fakemodel), configs, a GitHub Actions workflow
 scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, check_docs.py
 ```
 
@@ -257,7 +264,7 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 185 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
+There are 187 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.

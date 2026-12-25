@@ -20,7 +20,8 @@ import (
 )
 
 const cfgJSON = `{
-  "agents": {"a": {"type": "cli", "command": ["true"], "headers": {"X-Key": "secret-value"}}},
+  "agents": {"a": {"type": "cli", "command": ["true"], "headers": {"X-Key": "secret-value"}},
+             "writer": {"type": "cli", "command": ["sh", "-c", "printf 'hello\\n' > hello.txt; echo wrote hello.txt", "{prompt}"]}},
   "roles": {"planner": "a", "worker": "a", "verifier": "a"},
   "gates": [],
   "factory": {"stages": [{"name": "approve", "kind": "human", "on_fail": "approve"}, {"name": "ship", "kind": "human"}]},
@@ -252,4 +253,64 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("timed out waiting")
+}
+
+// The console runs an agent on its own branch, never in the checkout, and
+// reports the diff it committed.
+func TestConsoleRunsOnItsOwnBranch(t *testing.T) {
+	ts, f, _ := setup(t, "")
+	code, out := do(t, ts, "", "POST", "/api/console", `{"agent":"writer","task":"say hello","check":"none"}`)
+	if code != 200 {
+		t.Fatalf("start: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	var got map[string]any
+	waitFor(t, func() bool { _, got = do(t, ts, "", "GET", "/api/console/"+id, ""); return got["status"] != "running" })
+	if got["status"] != "done" || got["committed"] != true || !strings.Contains(got["diff"].(string), "+hello") {
+		t.Fatalf("session: %v", got)
+	}
+	if !strings.HasPrefix(got["branch"].(string), "relay/console/") || strings.TrimSpace(got["output"].(string)) != "wrote hello.txt" {
+		t.Errorf("branch %v output %q", got["branch"], got["output"])
+	}
+	if _, err := os.Stat(filepath.Join(f.Repo, "hello.txt")); err == nil {
+		t.Error("the console must not write into the checkout")
+	}
+	_, list := do(t, ts, "", "GET", "/api/console", "")
+	if list == nil {
+		t.Error("the session list should load")
+	}
+	if code, _ := do(t, ts, "", "POST", "/api/console", `{"agent":"ghost","task":"x"}`); code != 400 {
+		t.Errorf("unknown agent: %d", code)
+	}
+	if code, _ := do(t, ts, "", "POST", "/api/console", `{"task":"  "}`); code != 400 {
+		t.Errorf("empty task: %d", code)
+	}
+}
+
+func TestItemDiffAndActivity(t *testing.T) {
+	ts, f, _ := setup(t, "")
+	_, it := do(t, ts, "", "POST", "/api/items", `{"title":"Diffed"}`)
+	id := it["id"].(string)
+	if _, out := do(t, ts, "", "GET", "/api/items/"+id+"/diff", ""); out["diff"] != "" {
+		t.Errorf("an item with no branch has no diff: %v", out)
+	}
+	f.Store.Log(id, factory.Activity{Stage: "build", Source: "relay", Text: "task t1: running -> merged"})
+	req, _ := http.NewRequest("GET", ts.URL+"/api/items/"+id+"/activity", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []factory.Activity
+	json.NewDecoder(resp.Body).Decode(&lines)
+	resp.Body.Close()
+	if len(lines) != 1 || lines[0].Text != "task t1: running -> merged" {
+		t.Fatalf("activity: %+v", lines)
+	}
+	resp, _ = http.Get(ts.URL + "/api/activity")
+	var recent []factory.ItemActivity
+	json.NewDecoder(resp.Body).Decode(&recent)
+	resp.Body.Close()
+	if len(recent) != 1 || recent[0].Item != id {
+		t.Fatalf("recent: %+v", recent)
+	}
 }

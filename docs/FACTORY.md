@@ -11,7 +11,16 @@ go build -o bin/relay ./cmd/relay
 RELAY=$PWD/bin/relay sh examples/factory-demo/demo.sh   # opens http://127.0.0.1:7070
 ```
 
-The demo makes a scratch repository and queues two items. It serves a line of eight stations, all played by [`examples/factory-demo/station.sh`](../examples/factory-demo/station.sh). The `build` station is the real relay pipeline: plan, worker in a worktree, merge, verify. The reviewer fails every item's first build once, so you can watch the rework. The item goes back to `build`, and the cascade gives the second attempt to `local-big`.
+![The line working: live tool calls on each card, the floor activity feed, a review sending builds back](img/factory-live.gif)
+
+The demo starts a scripted stand-in for an open model ([`examples/fakemodel`](../examples/fakemodel/main.go)), behind the same OpenAI-compatible API that vLLM and Ollama serve. It makes a scratch repository, queues three items, and serves a line of eight stations ([`relay-open.json`](../examples/factory-demo/relay-open.json)). Every station runs through relay's own harness, so you see what a real line shows:
+- tool calls on the cards and in the floor activity feed
+- a tool call the model wrote as text, then repaired
+- the gate checked inside the worker's call
+
+The `build` station is the real relay pipeline. The reviewer fails every item's first build once, so each item goes back to `build`, and the cascade gives the second attempt to `local-big`. Approve the plans from the inbox to let the builds start.
+
+`examples/factory-demo/headless.sh` runs the same line without the panel. It uses shell stand-ins and needs nothing but the binary, and CI runs it.
 
 ## Concepts
 
@@ -41,7 +50,7 @@ The demo makes a scratch repository and queues two items. It serves a line of ei
 | fail | Sends it back to `on_fail` with the station's answer as feedback, up to `max_rework` times (default 2). With no `on_fail`, or past the limit, the item fails |
 | error | The station broke (crash, timeout, no verdict). It retries the same station twice, then fails the item |
 
-Failed items in a row count toward the andon (`stop_after_failures`, default 3). When the count is reached, the line stops. Running stations finish, and nothing new starts until an operator restarts the line. A broken model or gate therefore stops early and does not burn through the whole queue. A failed item can be retried. It goes back to the station where it stopped, with fresh rework and error budgets.
+Failed items in a row count toward the andon (`stop_after_failures`, default 3). When the count is reached, the line stops. Running stations finish, and nothing new starts until an operator restarts the line. A broken model or gate therefore stops early and does not burn through the whole queue. A station that errors is retried after 5 seconds, then after 10, so a model server that is restarting is not hit three times in a second. A failed item can be retried. It goes back to the station where it stopped, with fresh rework and error budgets.
 
 ## The blueprint
 
@@ -120,15 +129,38 @@ relay factory add -d "details" "Add rate limiting"          # from a terminal
 relay factory ls -server http://127.0.0.1:7070              # talk to a running serve
 ```
 
-The panel has four tabs:
-- **Line**: a column for each station. Each column shows its WIP use, pass rate and average time. A banner lists every item waiting for your decision. Approve or send back from the card or from the item.
-- **Blueprint**: edit stations, agents, cascades, playbooks, rework targets and limits.
-- **Models**: agents, the roles inside a relay build, and the plan for this machine.
-- **Stats**: items done, failed and active, and which harness (relay, claude-code, codex) worked each visit. Lead time, cost per item done, and the share done with no rework. Each station, and each station and agent pair, shows a pass rate and a **sent back** count: passes that a later station overturned. This is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
+The panel has five pages. Number keys `1` to `5` switch between them, `N` adds a work item, and `Esc` closes things. The lamp in the sidebar shows whether the line is running, idle or stopped; click it to stop or start the line.
+
+- **Line**:
+  - Counts across the top: items at work now, items waiting for you, queued, shipped today, done with no rework, and spend.
+  - An inbox of every item waiting for your decision.
+  - A column for each station. Each column shows its kind, who works it, a meter of its WIP slots, its pass rate, its average time, and how often its work was sent back.
+  - Each card shows its station progress. A running card also shows its latest step as it happens: the tool call, the gate, or the pipeline's state change.
+  - The **floor activity** feed streams every station's steps across the line.
+- **Item** (click any card): the history of every visit, with its harness, agent, time, cost and tokens. The **Documents** tab renders each station's write-up, the **Diff** tab shows the code change so far, and the **Live** tab shows that item's steps as a terminal log. You can approve, send back, retry or cancel the item here too.
+- **Console**: one agent on one task, through the same harness as `relay agent`. Each run gets a new branch from HEAD (`relay/console/<id>`) in its own worktree, so your checkout and the line are never touched. Each run streams:
+  - every tool call, repair, compaction and gate check, live
+  - the answer
+  - the harness stats
+  - the committed diff, with the git commands to review and merge it
+- **Blueprint**: a diagram of the line, with the rework paths drawn as arcs, above the editor for stations, agents, cascades, playbooks, rework targets and limits.
+- **Models**: agents with their model, harness, context window and slots. Also the roles inside a relay build, and the plan for this machine with its GPUs, servers and commands.
+- **Stats**:
+  - items done, failed and active, lead time, cost per item done, and the share done with no rework
+  - charts of time per visit and visits per station
+  - a pass rate and a **sent back** count for each station, and for each station, agent and harness. Sent back counts passes that a later station overturned.
+
+  The sent-back count is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
+
+The panel is dark by default and follows your system's light mode.
+
+![The console: a harness run streamed live, then its stats, answer and diff](img/console.png)
 
 ![An item's history: the review failed the first build, the rework went to local-big](img/factory-item.png)
 
-![Stats per station and per agent](img/factory-stats.png)
+![The Diff tab](img/factory-diff.png)
+
+![Stats per station, agent and harness](img/factory-stats.png)
 
 While `relay serve` runs, it owns the line (`.relay/factory/lock`). `relay factory ... -server URL` sends commands to it, and `RELAY_TOKEN` supplies the token when one is set.
 
@@ -156,6 +188,7 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
 - **Page.** The page has a strict CSP (`script-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`). All item text is inserted as text, never as HTML.
 - **Secrets.** API keys stay in the environment, and the panel shows only the variable's name. Header values are never sent to the panel. An edit that sends the placeholder back keeps the stored value (`TestConfigEditsValidateBeforeWriting`).
 - **Inputs.** Item artifacts are read by plain file name only, and names that try to leave the item's folder are refused.
+- **Console.** Console runs never write to your checkout: each one works in its own worktree under `.relay/console/` and commits to its own branch.
 - **Station output.** Station prompts mark item text, documents and diffs as data, not instructions. Station output passes through the same secret redaction as relay runs.
 - **Model servers.** The vLLM and Ollama servers have no authentication. relay's compose file binds them to `127.0.0.1`. When relay and the GPU box are different machines, reach the box over an SSH tunnel or a private network.
 - **A public VPS.** Put TLS in front of `relay serve` (Caddy or nginx), or use an SSH tunnel: `ssh -L 7070:127.0.0.1:7070 vps`.
@@ -174,9 +207,9 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
   - cancellation (`TestCancelStopsARunningStage`)
   - crash recovery and the lock (`TestStoreRecoversAndLocks`)
   - the real pipeline as a station (`TestRealRelayStage`)
-- `internal/server/server_test.go` drives the API: tokens, the item lifecycle, config edits that must validate before they write, the event stream, and the hardware plan.
+- `internal/server/server_test.go` drives the API: tokens, the item lifecycle, config edits that must validate before they write, the event stream, the hardware plan, console runs on their own branch (`TestConsoleRunsOnItsOwnBranch`), and item diffs and live activity (`TestItemDiffAndActivity`).
 - `internal/models/models_test.go` covers hardware detection, backend and model choice, and config merging that keeps unknown keys and never overwrites an agent by accident.
-- The panel itself was checked in a real browser. The checks added an item, edited and saved the blueprint, approved items to Done, and confirmed no console errors in light or dark mode.
+- The panel itself was checked in a real browser (Playwright, Chromium) against the demo. Every page, the item drawer's four tabs and a console run were captured, and the browser logged no errors or Content Security Policy violations.
 
 ## Known limitations
 

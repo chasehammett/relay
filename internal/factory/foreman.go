@@ -216,7 +216,7 @@ func (f *Foreman) schedule(ctx context.Context) {
 		}
 	}
 	for _, it := range items {
-		if it.Status != Queued {
+		if it.Status != Queued || time.Now().Before(it.NotBefore) {
 			continue
 		}
 		i := bp.Index(it.Stage)
@@ -232,48 +232,56 @@ func (f *Foreman) schedule(ctx context.Context) {
 		if busy[st.Name] >= bp.StageWIP(st) {
 			continue
 		}
-		visit := it.Visits[st.Name] + 1
-		ag, err := f.stageAgent(st, visit-1)
-		if err != nil {
-			f.fail(it.ID, err.Error())
-			continue
+		if f.start(ctx, it, st) {
+			busy[st.Name]++
 		}
-		step := Step{Stage: st.Name, Visit: visit, Started: time.Now()}
-		who := st.Kind
-		if ag != nil {
-			step.Agent, who = ag.Name(), ag.Name()
-			step.Harness = agent.HarnessOf(ag)
-		}
-		started, err := f.Store.Update(it.ID, func(x *Item) error {
-			if x.Status != Queued || x.Stage != st.Name {
-				return errSkip
-			}
-			x.Status = Running
-			x.Visits[st.Name] = visit
-			x.History = append(x.History, step)
-			return nil
-		})
-		if err != nil {
-			continue
-		}
-		busy[st.Name]++
-		sctx, cancel := context.WithCancel(ctx)
-		f.mu.Lock()
-		f.cancel[it.ID] = cancel
-		f.mu.Unlock()
-		f.wg.Add(1)
-		go func() {
-			defer f.wg.Done()
-			defer cancel()
-			f.logf("%s: %s visit %d (%s)", started.ID, st.Name, visit, who)
-			o := f.runStage(sctx, started, st, visit, ag)
-			f.mu.Lock()
-			delete(f.cancel, started.ID)
-			f.mu.Unlock()
-			f.finish(started.ID, st, o)
-			f.Wake()
-		}()
 	}
+}
+
+// start moves a queued item into its station and runs the station in the
+// background. It reports whether the item started.
+func (f *Foreman) start(ctx context.Context, it *Item, st config.Stage) bool {
+	visit := it.Visits[st.Name] + 1
+	ag, err := f.stageAgent(st, visit-1)
+	if err != nil {
+		f.fail(it.ID, err.Error())
+		return false
+	}
+	step := Step{Stage: st.Name, Visit: visit, Started: time.Now()}
+	who := st.Kind
+	if ag != nil {
+		step.Agent, who = ag.Name(), ag.Name()
+		step.Harness = agent.HarnessOf(ag)
+	}
+	started, err := f.Store.Update(it.ID, func(x *Item) error {
+		if x.Status != Queued || x.Stage != st.Name {
+			return errSkip
+		}
+		x.Status, x.NotBefore = Running, time.Time{}
+		x.Visits[st.Name] = visit
+		x.History = append(x.History, step)
+		return nil
+	})
+	if err != nil {
+		return false
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	f.mu.Lock()
+	f.cancel[it.ID] = cancel
+	f.mu.Unlock()
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		defer cancel()
+		f.logf("%s: %s visit %d (%s)", started.ID, st.Name, visit, who)
+		o := f.runStage(sctx, started, st, visit, ag)
+		f.mu.Lock()
+		delete(f.cancel, started.ID)
+		f.mu.Unlock()
+		f.finish(started.ID, st, o)
+		f.Wake()
+	}()
+	return true
 }
 
 var errSkip = errors.New("skip")
@@ -391,12 +399,17 @@ func retryStation(x *Item, st config.Stage, summary string) string {
 	errs := x.count(st.Name, func(r string) bool { return r == "error" })
 	if errs <= 2 {
 		x.Status = Queued
+		x.NotBefore = time.Now().Add(retryDelay * time.Duration(1<<(errs-1)))
 		return ""
 	}
 	x.Status = Failed
 	x.Reason = fmt.Sprintf("%s errored %d times: %s", st.Name, errs, firstLine(summary))
 	return Failed
 }
+
+// retryDelay is the wait before the first retry of a station that errored;
+// it doubles for the second. A variable so tests can shorten it.
+var retryDelay = 5 * time.Second
 
 // count is how many of a stage's visits had a matching result. Results a
 // Retry marked do not match: a retried stage starts with fresh budgets.

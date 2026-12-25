@@ -26,6 +26,73 @@ type Store struct {
 	ev    *os.File
 	subs  map[chan Event]struct{}
 	lock  string
+	// activity is each item's recent live log, newest last. It lives in
+	// memory only: it shows what a station is doing now, and the stage
+	// documents and run files are the durable record.
+	activity map[string][]Activity
+}
+
+// Activity is one line of an item's live log.
+type Activity struct {
+	Time   time.Time `json:"time"`
+	Stage  string    `json:"stage,omitempty"`
+	Source string    `json:"source,omitempty"` // the agent, or "relay" for pipeline steps
+	Text   string    `json:"text"`
+	Err    bool      `json:"err,omitempty"`
+}
+
+const activityKeep = 300
+
+// Log appends a line to an item's live log and tells subscribers.
+func (s *Store) Log(id string, a Activity) {
+	if a.Time.IsZero() {
+		a.Time = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := append(s.activity[id], a)
+	if len(l) > activityKeep {
+		l = l[len(l)-activityKeep:]
+	}
+	s.activity[id] = l
+	e := Event{Time: a.Time, Item: id, Kind: "activity", Stage: a.Stage, Detail: a.Text}
+	for c := range s.subs {
+		select {
+		case c <- e:
+		default:
+		}
+	}
+}
+
+// Recent returns the newest n lines across every item, newest first, each
+// tagged with its item.
+func (s *Store) Recent(n int) []ItemActivity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var all []ItemActivity
+	for id, l := range s.activity {
+		for _, a := range l {
+			all = append(all, ItemActivity{Item: id, Activity: a})
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Time.After(all[j].Time) })
+	if len(all) > n {
+		all = all[:n]
+	}
+	return all
+}
+
+// ItemActivity is a live-log line with the item it belongs to.
+type ItemActivity struct {
+	Item string `json:"item"`
+	Activity
+}
+
+// ActivityOf returns a copy of an item's live log.
+func (s *Store) ActivityOf(id string) []Activity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Activity(nil), s.activity[id]...)
 }
 
 // Event is one line of events.jsonl and one message to live subscribers.
@@ -48,7 +115,7 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{Dir: dir, items: map[string]*Item{}, subs: map[chan Event]struct{}{},
-		lock: filepath.Join(dir, "lock")}
+		lock: filepath.Join(dir, "lock"), activity: map[string][]Activity{}}
 	if err := s.takeLock(); err != nil {
 		return nil, err
 	}

@@ -41,6 +41,9 @@ type Item struct {
 	// item was sent back to.
 	Feedback string `json:"feedback,omitempty"`
 	Reason   string `json:"reason,omitempty"` // why it failed or was canceled
+	// NotBefore holds a queued item back after a station error, so a model
+	// server that is restarting is not hit three times in one second.
+	NotBefore time.Time `json:"not_before,omitempty"`
 
 	// Base is the commit the item started from; Branch is where its code is
 	// (the latest integration branch of a relay stage), empty before any.

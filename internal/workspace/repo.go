@@ -374,3 +374,33 @@ func Head(ctx context.Context, dir string) (string, error) {
 func Root(ctx context.Context, dir string) (string, error) {
 	return git(ctx, dir, "rev-parse", "--show-toplevel")
 }
+
+// CheckoutNew adds a worktree at dir on a new branch started from ref.
+func CheckoutNew(ctx context.Context, root, dir, branch, ref string) error {
+	if err := exclude(root, ".relay/"); err != nil {
+		return err
+	}
+	m := rootLock(root)
+	m.Lock()
+	defer m.Unlock()
+	_, err := git(ctx, root, "worktree", "add", "-b", branch, dir, ref)
+	return err
+}
+
+// CommitAll commits every change in dir, if there are any, as the
+// repository's configured author or, without one, as relay. It reports
+// whether a commit was made.
+func CommitAll(ctx context.Context, dir, message string) (bool, error) {
+	if _, err := git(ctx, dir, "add", "-A"); err != nil {
+		return false, err
+	}
+	if _, err := git(ctx, dir, "diff", "--cached", "--quiet"); err == nil {
+		return false, nil
+	}
+	args := []string{"commit", "-q", "-m", message}
+	if name, _ := git(ctx, dir, "config", "user.name"); name == "" {
+		args = append([]string{"-c", "user.name=relay", "-c", "user.email=relay@localhost"}, args...)
+	}
+	_, err := git(ctx, dir, args...)
+	return err == nil, err
+}

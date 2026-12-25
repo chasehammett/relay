@@ -105,6 +105,10 @@ type Pipeline struct {
 	// OnEvent receives every run and task state change (see state.go), one
 	// at a time. OnInvalidTransition is told about any illegal one.
 	OnEvent func(Event)
+	// OnTrace, if set, receives each step of relay's harness inside every
+	// agent call (tool calls, repairs, checks), tagged with the call's role
+	// and task. The factory shows them live.
+	OnTrace func(role, task string, e agent.HarnessEvent)
 	// ConfigPath is recorded in the report for resume.
 	ConfigPath          string
 	OnInvalidTransition func(Event)
@@ -138,6 +142,10 @@ func (p *Pipeline) callOnce(ctx context.Context, a agent.Agent, c callInfo) (age
 	id := p.spend.start()
 	defer p.spend.end(id)
 	req := agent.Request{Role: c.role, Task: c.task, Prompt: c.prompt, Dir: c.dir, Check: c.check}
+	if p.OnTrace != nil {
+		role, task := c.role, c.task
+		req.Trace = func(e agent.HarnessEvent) { p.OnTrace(role, task, e) }
+	}
 	if p.Cfg.BudgetUSD > 0 {
 		// Checked after every model turn, counting what other calls running
 		// right now have spent so far, so a long tool loop or several

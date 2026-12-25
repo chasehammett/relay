@@ -87,7 +87,7 @@ relay agent: local (harness relay) in /home/you/repo
 Hello now returns hello.
 ```
 
-That output is from `TestAgentCommand`, which drives the built binary against a scripted model.
+That output is from `TestAgentCommand`, which drives the built binary against a scripted model. The panel's **Console** page runs the same harness from the browser on its own branch and streams the same steps; see [FACTORY.md](FACTORY.md#the-control-panel).
 
 ## Settings
 

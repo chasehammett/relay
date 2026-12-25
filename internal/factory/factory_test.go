@@ -97,6 +97,7 @@ type rig struct {
 
 func newRig(t *testing.T, bp config.Factory, agents map[string]*scripted) *rig {
 	t.Helper()
+	retryDelay = 20 * time.Millisecond
 	repo := newRepo(t)
 	cfg := &config.Config{Agents: map[string]config.AgentSpec{}, Roles: config.Roles{Planner: "w", Worker: "w", Verifier: "w"}, Factory: &bp,
 		Parallel: 2, MaxAttempts: 2, MaxRounds: 1, MaxTasks: 10, MaxFixTasks: 5}
@@ -276,6 +277,10 @@ func TestStationErrorsAreRetriedThenFail(t *testing.T) {
 	got, _ := r.f.Store.Get(it.ID)
 	if got.Status != Failed || len(got.History) != 3 || !strings.Contains(got.Reason, "connection refused") {
 		t.Fatalf("status %s, %d visits, reason %q", got.Status, len(got.History), got.Reason)
+	}
+	// Retries wait: 20ms, then 40ms (retryDelay is shortened for tests).
+	if gap := got.History[2].Started.Sub(got.History[1].Ended); gap < 40*time.Millisecond {
+		t.Errorf("the second retry came %v after the error; it should back off", gap)
 	}
 	if _, err := r.f.Retry(it.ID); err != nil {
 		t.Fatal(err)

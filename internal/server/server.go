@@ -38,6 +38,9 @@ type Server struct {
 	Detect func(context.Context) models.Hardware
 
 	cfgMu sync.Mutex // serialises config edits
+
+	conOnce sync.Once
+	con     *consoles
 }
 
 // Handler returns the panel's routes.
@@ -58,6 +61,13 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("PUT /api/config/agents/{name}", s.putAgent)
 	api.HandleFunc("DELETE /api/config/agents/{name}", s.deleteAgent)
 	api.HandleFunc("PUT /api/config/roles", s.putRoles)
+	api.HandleFunc("GET /api/items/{id}/diff", s.itemDiff)
+	api.HandleFunc("GET /api/items/{id}/activity", s.itemActivity)
+	api.HandleFunc("GET /api/activity", func(w http.ResponseWriter, _ *http.Request) { reply(w, s.F.Store.Recent(120)) })
+	api.HandleFunc("GET /api/console", s.listConsoles)
+	api.HandleFunc("POST /api/console", s.startConsole)
+	api.HandleFunc("GET /api/console/{id}", s.getConsole)
+	api.HandleFunc("POST /api/console/{id}/stop", s.stopConsole)
 	api.HandleFunc("GET /api/hardware", s.hardware)
 	api.HandleFunc("POST /api/setup", s.setup)
 	mux.Handle("/api/", s.auth(api))

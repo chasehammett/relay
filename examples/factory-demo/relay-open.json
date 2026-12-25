@@ -1,0 +1,21 @@
+{
+  "agents": {
+    "local-small": { "type": "openai", "base_url": "http://127.0.0.1:11999/v1", "model_id": "qwen2.5-coder:7b", "max_concurrency": 4, "context_tokens": 16384 },
+    "local-big":   { "type": "openai", "base_url": "http://127.0.0.1:11999/v1", "model_id": "qwen3-coder:30b", "max_concurrency": 4, "context_tokens": 32768 }
+  },
+  "roles": { "planner": "local-big", "worker": "local-small", "verifier": "local-big" },
+  "gates": [{ "name": "notes", "run": "ls features/*.md" }],
+  "factory": {
+    "wip": 2,
+    "stages": [
+      { "name": "office-hours", "kind": "agent", "agent": "local-small", "playbook": "zstack:office-hours" },
+      { "name": "spec",         "kind": "agent", "agent": "local-small", "playbook": "zstack:spec" },
+      { "name": "plan-review",  "kind": "agent", "agent": "local-big", "playbook": "zstack:autoplan", "pass": "verdict", "on_fail": "spec" },
+      { "name": "approve-plan", "kind": "human", "on_fail": "spec" },
+      { "name": "build",        "kind": "relay", "cascade": ["local-small", "local-big"] },
+      { "name": "review",       "kind": "agent", "agent": "local-big", "playbook": "zstack:review", "pass": "verdict", "on_fail": "build" },
+      { "name": "qa",           "kind": "gate", "run": "ls features/*.md" },
+      { "name": "ship",         "kind": "human" }
+    ]
+  }
+}

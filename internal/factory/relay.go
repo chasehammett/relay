@@ -59,7 +59,20 @@ func (f *Foreman) runRelay(ctx context.Context, job RelayJob) (RelayResult, erro
 	}
 	defer func() { _ = events.Close() }()
 	enc := json.NewEncoder(events)
-	p.OnEvent = func(e pipeline.Event) { _ = enc.Encode(e) }
+	stage := job.Stage.Name
+	p.OnEvent = func(e pipeline.Event) {
+		_ = enc.Encode(e)
+		f.Store.Log(job.Item.ID, Activity{Stage: stage, Source: "relay", Text: eventText(e), Err: e.To == "failed" || e.To == "error"})
+	}
+	p.OnTrace = func(role, task string, e agent.HarnessEvent) {
+		if text := traceText(e); text != "" {
+			who := role
+			if task != "" {
+				who += " " + task
+			}
+			f.Store.Log(job.Item.ID, Activity{Stage: stage, Source: who, Text: text, Err: e.Err})
+		}
+	}
 	reportPath := filepath.Join(repo.RunDir(), "report.json")
 	p.OnCheckpoint = func(rep *pipeline.Report) { _ = writeJSON(reportPath, rep) }
 
@@ -101,4 +114,20 @@ func writeJSON(path string, v any) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// eventText is a pipeline state change as a line of the live log.
+func eventText(e pipeline.Event) string {
+	who := "run"
+	if e.Task != "" {
+		who = "task " + e.Task
+	}
+	s := fmt.Sprintf("%s: %s -> %s", who, e.From, e.To)
+	if e.From == "" {
+		s = fmt.Sprintf("%s: %s", who, e.To)
+	}
+	if e.Detail != "" {
+		s += " (" + e.Detail + ")"
+	}
+	return s
 }

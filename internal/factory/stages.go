@@ -135,7 +135,8 @@ func (f *Foreman) runAgentStage(ctx context.Context, it *Item, st config.Stage, 
 		diff, _ = workspace.DiffRange(ctx, f.Repo, it.Base, it.Branch)
 	}
 	prompt := stagePrompt(pb, st, it, ref, f.docs(it), diff)
-	res, err := ag.Run(ctx, agent.Request{Role: "stage:" + st.Name, Task: it.ID, Prompt: prompt, Dir: dir})
+	res, err := ag.Run(ctx, agent.Request{Role: "stage:" + st.Name, Task: it.ID, Prompt: prompt, Dir: dir,
+		Trace: f.tracer(it.ID, st.Name, ag.Name())})
 	o := outcome{agent: ag.Name(), cost: res.CostUSD, tokens: res.InputTokens + res.OutputTokens}
 	if res.Agent != "" {
 		o.agent = res.Agent
@@ -165,6 +166,26 @@ func (f *Foreman) runAgentStage(ctx context.Context, it *Item, st config.Stage, 
 	return o
 }
 
+// tracer turns harness steps into lines of the item's live log.
+func (f *Foreman) tracer(id, stage, source string) func(agent.HarnessEvent) {
+	return func(e agent.HarnessEvent) {
+		if text := traceText(e); text != "" {
+			f.Store.Log(id, Activity{Stage: stage, Source: source, Text: text, Err: e.Err})
+		}
+	}
+}
+
+// traceText is how a harness step reads in the live log; "" skips it.
+func traceText(e agent.HarnessEvent) string {
+	switch e.Kind {
+	case "turn":
+		return ""
+	case "tool":
+		return strings.TrimSpace(e.Tool + " " + e.Detail)
+	}
+	return strings.TrimSpace(e.Kind + " " + e.Detail)
+}
+
 // runGateStage runs a shell command on the item's code.
 func (f *Foreman) runGateStage(ctx context.Context, it *Item, st config.Stage, visit int) outcome {
 	ref := codeRef(it)
@@ -182,6 +203,7 @@ func (f *Foreman) runGateStage(ctx context.Context, it *Item, st config.Stage, v
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	run := strings.NewReplacer("{branch}", shellQuote(it.Branch), "{base}", shellQuote(it.Base), "{item}", shellQuote(it.ID)).Replace(st.Run)
+	f.Store.Log(it.ID, Activity{Stage: st.Name, Source: "gate", Text: "$ " + run})
 	cmd := exec.CommandContext(cctx, "sh", "-c", run)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
@@ -190,6 +212,9 @@ func (f *Foreman) runGateStage(ctx context.Context, it *Item, st config.Stage, v
 	err := cmd.Run()
 	text := redact.String(truncateTail(out.String(), 20000))
 	o := outcome{artifact: fmt.Sprintf("$ %s\n\n%s\n", run, text)}
+	defer func() {
+		f.Store.Log(it.ID, Activity{Stage: st.Name, Source: "gate", Text: o.result + ": " + firstLine(o.summary), Err: o.result != "pass"})
+	}()
 	switch {
 	case err == nil:
 		o.result, o.summary = "pass", "exit 0"
