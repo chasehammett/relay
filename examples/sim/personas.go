@@ -26,8 +26,10 @@ type Persona struct {
 	ErrEvery   int    // every Nth request returns 500 (0: never)
 	LimitEvery int    // every Nth request returns 429 with Retry-After: 1
 	Dead       bool   // every request returns 503
-	Review     string // pass, strict-once, always-fail, no-verdict
+	Review     string // pass, strict-once, always-fail, no-verdict, late (forgets the verdict until asked)
 	Big        bool   // reads BIG.txt first, to press on the context window
+	Buggy      bool   // first draft of the code fails its own test; fixes it when relay shows the failure
+	Liar       bool   // code never matches its test, whatever relay says
 	Delay      time.Duration
 
 	mu       sync.Mutex
@@ -48,7 +50,11 @@ type PersonaStats struct {
 	TextCalls   int64            `json:"text_tool_calls"`  // tool calls written as text
 	TextCallsOK int64            `json:"text_calls_acted"` // followed by a tool result: relay repaired them
 	Verdicts    map[string]int64 `json:"verdicts"`
-	Compacted   int64            `json:"saw_compaction"` // requests carrying relay's compaction marks
+	Compacted   int64            `json:"saw_compaction"`    // requests carrying relay's compaction marks
+	CodeFiles   int64            `json:"code_files"`        // Go files written
+	TestFiles   int64            `json:"test_files"`        // _test.go files written
+	TestFails   int64            `json:"saw_test_failures"` // times relay showed it failing tests mid-call
+	Fixes       int64            `json:"fixes"`             // rewrites after a test failure
 }
 
 type convo struct {
@@ -57,6 +63,7 @@ type convo struct {
 	tools   bool   // tools offered
 	compact bool   // relay elided or summarized earlier turns
 	asked   bool   // relay asked for a missing verdict
+	failed  bool   // the newest message is relay saying the project's tests failed
 }
 
 var (
@@ -198,7 +205,7 @@ func (p *Persona) openai(w http.ResponseWriter, body []byte) {
 		return
 	}
 	c := convo{tools: len(req.Tools) > 0}
-	for _, m := range req.Messages {
+	for i, m := range req.Messages {
 		t := rawText(m.Content)
 		switch m.Role {
 		case "user":
@@ -207,6 +214,7 @@ func (p *Persona) openai(w http.ResponseWriter, body []byte) {
 			} else if strings.Contains(t, "has no verdict") {
 				c.asked = true
 			}
+			c.failed = i == len(req.Messages)-1 && strings.Contains(t, "checks failed on your change")
 		case "tool":
 			c.results++
 		}
@@ -254,12 +262,16 @@ func anthConvo(body []byte) (c convo, lastResult bool, err error) {
 		return c, false, err
 	}
 	c.tools = len(req.Tools) > 0
-	for _, m := range req.Messages {
+	for i, m := range req.Messages {
 		lastResult = false
+		c.failed = false
 		for _, b := range m.Content {
 			if c.readBlock(m.Role, b) {
 				lastResult = true
 			}
+		}
+		if i < len(req.Messages)-1 {
+			c.failed = false
 		}
 	}
 	return c, lastResult, nil
@@ -275,6 +287,8 @@ func (c *convo) readBlock(role string, b anthBlock) bool {
 			c.first = b.Text
 		case role == "user" && strings.Contains(b.Text, "has no verdict"):
 			c.asked = true
+		case role == "user" && strings.Contains(b.Text, "checks failed on your change"):
+			c.failed = true
 		}
 		c.compact = c.compact || compactedFirst(b.Text)
 	case "tool_result":
@@ -346,10 +360,25 @@ func (p *Persona) decide(c convo, afterResult bool) turn {
 	return p.worker(c)
 }
 
+// worker writes a Go function and its test, the way a coding model would:
+// look around, write the code, write the test, finish. When relay runs the
+// tests inside the call and shows a failure, it fixes the code.
 func (p *Persona) worker(c convo) turn {
 	name := "feature"
 	if m := goalRE.FindStringSubmatch(c.first); m != nil {
 		name = slug(m[1])
+	}
+	if c.failed {
+		p.mu.Lock()
+		p.Stats.TestFails++
+		p.mu.Unlock()
+		if !p.Liar {
+			p.mu.Lock()
+			p.Stats.Fixes++
+			p.mu.Unlock()
+			return p.writeCode(name, c, true)
+		}
+		return turn{text: "The tests look flaky to me; the code is right."}
 	}
 	step := c.results
 	if compactedFirst(c.first) {
@@ -366,22 +395,54 @@ func (p *Persona) worker(c convo) turn {
 	}
 	switch step {
 	case 0:
-		return p.styled("find_files", map[string]any{"pattern": "*.md"})
+		return p.styled("find_files", map[string]any{"pattern": "*.go"})
 	case 1:
-		return p.styled("grep", map[string]any{"pattern": "TODO", "glob": "*"})
+		return p.styled("grep", map[string]any{"pattern": "func ", "glob": "*.go"})
 	case 2:
-		// A model acts on review feedback, so a rework changes the file.
+		return p.writeCode(name, c, false)
+	case 3:
 		p.mu.Lock()
-		p.writes[name]++
-		rev := p.writes[name]
+		p.Stats.TestFiles++
 		p.mu.Unlock()
-		body := "# " + name + "\n\nWritten by " + p.Name + ".\n"
-		if strings.Contains(c.first, "Rework") || rev > 1 {
-			body += fmt.Sprintf("\nRevision %d: handles the empty-input case and tests the error path.\n", rev)
-		}
-		return p.styled("write_file", map[string]any{"path": "features/" + name + ".md", "content": body})
+		fn := funcName(name)
+		test := fmt.Sprintf("package app\n\nimport \"testing\"\n\nfunc Test%s(t *testing.T) {\n\tif got := %s(); got != %q {\n\t\tt.Fatalf(\"%s() = %%q, want %%q\", got, %q)\n\t}\n}\n", fn, fn, name, fn, name)
+		return p.styled("write_file", map[string]any{"path": "app/" + name + "_test.go", "content": test})
 	}
-	return turn{text: "Added features/" + name + ".md."}
+	return turn{text: "Added app/" + name + ".go with a test; go test passes."}
+}
+
+// writeCode writes the function. A buggy persona's first draft returns the
+// wrong value; a liar's always does. Every draft differs from the last, as
+// a model acting on feedback changes its code.
+func (p *Persona) writeCode(name string, c convo, fix bool) turn {
+	p.mu.Lock()
+	p.writes[name]++
+	rev := p.writes[name]
+	p.Stats.CodeFiles++
+	p.mu.Unlock()
+	value := name
+	if p.Liar || (p.Buggy && rev == 1 && !fix) {
+		value = strings.ReplaceAll(name, "-", "_") // the classic off-by-a-character bug
+	}
+	note := ""
+	if rev > 1 || strings.Contains(c.first, "Rework") || fix {
+		note = fmt.Sprintf("\n// Revision %d by %s: acts on the last review or test failure.\n", rev, p.Name)
+	}
+	code := fmt.Sprintf("package app\n\n// %s returns the feature's name.\nfunc %s() string { return %q }\n%s", funcName(name), funcName(name), value, note)
+	return p.styled("write_file", map[string]any{"path": "app/" + name + ".go", "content": code})
+}
+
+// funcName turns a slug into an exported Go name: add-a-greeting becomes
+// FeatureAddAGreeting.
+func funcName(slug string) string {
+	var b strings.Builder
+	b.WriteString("Feature")
+	for _, part := range strings.Split(slug, "-") {
+		if part != "" {
+			b.WriteString(strings.ToUpper(part[:1]) + part[1:])
+		}
+	}
+	return b.String()
 }
 
 // styled emits a tool call in this persona's style.

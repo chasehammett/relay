@@ -33,6 +33,8 @@ type Item struct {
 	Status  string         `json:"status"`
 	Stage   string         `json:"stage"`
 	Reason  string         `json:"reason"`
+	Base    string         `json:"base"`
+	Branch  string         `json:"branch"`
 	Visits  map[string]int `json:"visits"`
 	History []struct {
 		Stage   string    `json:"stage"`
@@ -81,9 +83,9 @@ func (r *Run) agentsAt(stage string) map[string]int {
 
 // Check is one expectation and whether it held.
 type Check struct {
-	What string
-	OK   bool
-	Got  string
+	What string `json:"what"`
+	OK   bool   `json:"ok"`
+	Got  string `json:"got"`
 }
 
 func expect(what string, ok bool, got string, args ...any) Check {
@@ -165,6 +167,9 @@ func runScenario(sc Scenario) result {
 		res.Checks = []Check{{What: "scenario ran", Got: err.Error()}}
 	} else {
 		res.Checks = sc.Checks(r)
+		if c, ok := verifyBranches(r); ok {
+			res.Checks = append(res.Checks, c)
+		}
 		res.Run = summarize(r)
 	}
 	for _, c := range res.Checks {
@@ -293,7 +298,16 @@ func newRepo(sc Scenario, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_ = os.WriteFile(filepath.Join(repo, "README.md"), []byte("# sim app\n\nTODO: everything\n"), 0o644)
+	// A small Go module with one test, so the gates have real tests to run.
+	_ = os.MkdirAll(filepath.Join(repo, "app"), 0o755)
+	for name, body := range map[string]string{
+		"README.md":       "# sim app\n\nTODO: everything\n",
+		"go.mod":          "module simapp\n\ngo 1.22\n",
+		"app/app.go":      "package app\n\n// Version is the app's version.\nconst Version = \"0.1\"\n",
+		"app/app_test.go": "package app\n\nimport \"testing\"\n\nfunc TestVersion(t *testing.T) {\n\tif Version == \"\" {\n\t\tt.Fatal(\"no version\")\n\t}\n}\n",
+	} {
+		_ = os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644)
+	}
 	if sc.Setup != nil {
 		sc.Setup(repo)
 	}
@@ -378,4 +392,46 @@ func readItems(repo string) []Item {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// verifyBranches checks every shipped item without trusting relay's
+// records: its branch must add a test file, and go test must pass on a
+// fresh checkout of it. It reports false when nothing shipped.
+func verifyBranches(r *Run) (Check, bool) {
+	var done, tested, passing int
+	var bad []string
+	for _, it := range r.Items {
+		if it.Status != "done" || it.Branch == "" {
+			continue
+		}
+		done++
+		files, _ := sh(r.Repo, time.Minute, "git", "diff", "--name-only", it.Base, it.Branch)
+		if !strings.Contains(files, "_test.go") {
+			bad = append(bad, it.Title+": no test file")
+			continue
+		}
+		dir, err := os.MkdirTemp("", "relay-sim-verify-")
+		if err != nil {
+			bad = append(bad, err.Error())
+			continue
+		}
+		if out, err := sh(r.Repo, time.Minute, "git", "worktree", "add", "-f", "--detach", dir, it.Branch); err != nil {
+			bad = append(bad, it.Title+": checkout: "+out)
+			continue
+		}
+		out, err := sh(dir, 3*time.Minute, "go", "test", "-count=1", "-v", "./...")
+		_, _ = sh(r.Repo, time.Minute, "git", "worktree", "remove", "--force", dir)
+		_ = os.RemoveAll(dir)
+		if err != nil {
+			bad = append(bad, it.Title+": go test failed")
+			continue
+		}
+		tested++
+		passing += strings.Count(out, "--- PASS")
+	}
+	if done == 0 {
+		return Check{}, false
+	}
+	return expect("independently: every shipped branch adds a test and go test passes on it", tested == done && len(bad) == 0,
+		"%d/%d branches, %d tests passing %v", tested, done, passing, bad), true
 }

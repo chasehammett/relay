@@ -52,7 +52,7 @@ jobs:
           grep -q "oracle-gold: 3/3 resolved (must be 100%) PASS" /tmp/report.md
       - name: demo - the software factory, all eight stations
         run: RELAY="$GITHUB_WORKSPACE/bin/relay" ./examples/factory-demo/headless.sh
-      - name: simulation - 20 multi-agent factory scenarios
+      - name: simulation - 22 multi-agent factory scenarios
         run: go run ./examples/sim -relay "$GITHUB_WORKSPACE/bin/relay"
 
   desktop:

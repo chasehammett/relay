@@ -31,7 +31,12 @@ func an(url, name string, extra ...obj) obj {
 
 var fast = obj{"backoff_seconds": 0.1, "max_backoff_seconds": 1}
 
-const gate = "ls features/*.md"
+// The project is a Go module; the gates run its vet and tests, inside the
+// worker's call (relay's in-loop check), after each attempt, and at the qa
+// station.
+var goGates = []obj{{"name": "vet", "run": "go vet ./..."}, {"name": "test", "run": "go test -count=1 ./..."}}
+
+const gate = "go vet ./... && go test -count=1 ./..."
 
 func allDone(r *Run, n int) Check {
 	var bad []string
@@ -60,7 +65,7 @@ func repaired(r *Run, name string) Check {
 
 func scenarios() []Scenario {
 	var out []Scenario
-	for _, group := range []func() []Scenario{providerScenarios, toolScenarios, flakyScenarios, fallbackScenarios, quorumScenarios, noVerdictScenarios, lateVerdictScenarios, andonScenarios, loadScenarios, compactionScenarios} {
+	for _, group := range []func() []Scenario{testScenarios, providerScenarios, toolScenarios, flakyScenarios, fallbackScenarios, quorumScenarios, noVerdictScenarios, lateVerdictScenarios, andonScenarios, loadScenarios, compactionScenarios} {
 		out = append(out, group()...)
 	}
 	return out
@@ -81,7 +86,7 @@ func providerScenarios() []Scenario {
 			return obj{
 				"agents":     obj{"qwen": oa(u, "qwen"), "gpt": oa(u, "gpt"), "claude": an(u, "claude")},
 				"roles":      obj{"planner": "claude", "worker": "qwen", "verifier": "gpt"},
-				"gates":      []obj{{"name": "notes", "run": gate}},
+				"gates":      goGates,
 				"resilience": fast,
 				"factory": obj{"wip": 2, "lessons": true, "stages": []obj{
 					{"name": "spec", "kind": "agent", "agent": "qwen", "playbook": "zstack:spec"},
@@ -129,7 +134,7 @@ func toolScenarios() []Scenario {
 				return obj{
 					"agents": obj{name: w, "judge": oa(u, "judge")},
 					"roles":  obj{"planner": "judge", "worker": name, "verifier": "judge"},
-					"gates":  []obj{{"name": "notes", "run": gate}},
+					"gates":  goGates,
 					"factory": obj{"stages": []obj{
 						{"name": "build", "kind": "relay", "agent": name},
 						{"name": "qa", "kind": "gate", "run": gate, "on_fail": "build", "max_rework": 1},
@@ -160,7 +165,7 @@ func flakyScenarios() []Scenario {
 			return obj{
 				"agents":     obj{"flaky": oa(u, "flaky")},
 				"roles":      obj{"planner": "flaky", "worker": "flaky", "verifier": "flaky"},
-				"gates":      []obj{{"name": "notes", "run": gate}},
+				"gates":      goGates,
 				"resilience": fast,
 				"factory": obj{"wip": 2, "stages": []obj{
 					{"name": "spec", "kind": "agent", "agent": "flaky"},
@@ -203,7 +208,7 @@ func fallbackScenarios() []Scenario {
 			return obj{
 				"agents":     obj{"dead": oa(u, "dead"), "good": oa(u, "good")},
 				"roles":      obj{"planner": "good", "worker": "dead", "verifier": "good"},
-				"gates":      []obj{{"name": "notes", "run": gate}},
+				"gates":      goGates,
 				"resilience": obj{"backoff_seconds": 0.1, "max_backoff_seconds": 1, "call_retries": 1, "fallbacks": obj{"dead": "good"}},
 				"factory": obj{"stages": []obj{
 					{"name": "spec", "kind": "agent", "agent": "dead"},
@@ -242,7 +247,7 @@ func quorumScenarios() []Scenario {
 				return obj{
 					"agents": obj{"builder": oa(u, "builder"), "lenient": oa(u, "lenient"), "strict-a": oa(u, "strict-a"), "strict-b": an(u, "strict-b")},
 					"roles":  obj{"planner": "builder", "worker": "builder", "verifier": "builder"},
-					"gates":  []obj{{"name": "notes", "run": gate}},
+					"gates":  goGates,
 					"factory": obj{"lessons": true, "stages": []obj{
 						{"name": "build", "kind": "relay", "agent": "builder"},
 						{"name": "review", "kind": "agent", "panel": []string{"lenient", "strict-a", "strict-b"}, "quorum": q.quorum, "on_fail": "build"},
@@ -269,7 +274,7 @@ func noVerdictScenarios() []Scenario {
 			return obj{
 				"agents": obj{"builder": oa(u, "builder"), "vague": oa(u, "vague")},
 				"roles":  obj{"planner": "builder", "worker": "builder", "verifier": "builder"},
-				"gates":  []obj{{"name": "notes", "run": gate}},
+				"gates":  goGates,
 				"factory": obj{"stages": []obj{
 					{"name": "build", "kind": "relay", "agent": "builder"},
 					{"name": "review", "kind": "agent", "agent": "vague", "pass": "verdict", "on_fail": "build", "max_rework": 1},
@@ -303,7 +308,7 @@ func lateVerdictScenarios() []Scenario {
 				return obj{
 					"agents": obj{"builder": oa(u, "builder"), "forgetful": rv},
 					"roles":  obj{"planner": "builder", "worker": "builder", "verifier": "builder"},
-					"gates":  []obj{{"name": "notes", "run": gate}},
+					"gates":  goGates,
 					"factory": obj{"stages": []obj{
 						{"name": "build", "kind": "relay", "agent": "builder"},
 						{"name": "review", "kind": "agent", "agent": "forgetful", "pass": "verdict", "on_fail": "build"},
@@ -361,7 +366,7 @@ func loadScenarios() []Scenario {
 			return obj{
 				"agents": obj{"w1": oa(u, "w1", obj{"max_concurrency": 2}), "w2": oa(u, "w2", obj{"max_concurrency": 2}), "judge": oa(u, "judge", obj{"max_concurrency": 16})},
 				"roles":  obj{"planner": "judge", "worker": "w2", "verifier": "judge"},
-				"gates":  []obj{{"name": "notes", "run": gate}},
+				"gates":  goGates,
 				"factory": obj{"wip": 6, "stages": []obj{
 					{"name": "spec", "kind": "agent", "agent": "w1"},
 					{"name": "build", "kind": "relay", "agent": "w2"},
@@ -409,7 +414,7 @@ func compactionScenarios() []Scenario {
 				return obj{
 					"agents": obj{"big": w, "judge": oa(u, "judge")},
 					"roles":  obj{"planner": "judge", "worker": "big", "verifier": "judge"},
-					"gates":  []obj{{"name": "notes", "run": gate}},
+					"gates":  goGates,
 					"factory": obj{"stages": []obj{
 						{"name": "build", "kind": "relay", "agent": "big"},
 						{"name": "qa", "kind": "gate", "run": gate, "on_fail": "build", "max_rework": 1},
@@ -423,6 +428,66 @@ func compactionScenarios() []Scenario {
 		})
 	}
 	return out
+}
+
+// testScenarios: tests decide. A worker whose first draft fails its own
+// test is shown the failure inside its call and fixes it; a worker that
+// never fixes its code never ships.
+func testScenarios() []Scenario {
+	return []Scenario{{
+		Name:     "tdd-buggy-worker",
+		Why:      "a worker whose first draft fails its own test; relay runs go test inside the call and shows it the failure",
+		Personas: []*Persona{{Name: "buggy", ToolStyle: "native", Buggy: true}, {Name: "judge", ToolStyle: "native", Review: "pass"}},
+		Config: func(u string) map[string]any {
+			return obj{
+				"agents": obj{"buggy": oa(u, "buggy"), "judge": an(u, "judge")},
+				"roles":  obj{"planner": "judge", "worker": "buggy", "verifier": "judge"},
+				"gates":  goGates,
+				"factory": obj{"stages": []obj{
+					{"name": "build", "kind": "relay", "agent": "buggy"},
+					{"name": "review", "kind": "agent", "agent": "judge", "pass": "verdict", "on_fail": "build"},
+					{"name": "qa", "kind": "gate", "run": gate, "on_fail": "build"},
+				}},
+			}
+		},
+		Items: 3,
+		Checks: func(r *Run) []Check {
+			b := r.Personas["buggy"]
+			return []Check{
+				allDone(r, 3),
+				perItem(r, "build", 1),
+				expect("each failing first draft was caught by go test inside the call and fixed there", b.TestFails == 3 && b.Fixes == 3, "saw %d failures, fixed %d", b.TestFails, b.Fixes),
+			}
+		},
+	}, {
+		Name:     "tests-block-bad-code",
+		Why:      "a worker whose code never passes its test and who argues the test is flaky",
+		Personas: []*Persona{{Name: "liar", ToolStyle: "native", Liar: true}, {Name: "judge", ToolStyle: "native", Review: "pass"}},
+		Config: func(u string) map[string]any {
+			return obj{
+				"agents": obj{"liar": oa(u, "liar"), "judge": oa(u, "judge")},
+				"roles":  obj{"planner": "judge", "worker": "liar", "verifier": "judge"},
+				"gates":  goGates,
+				"factory": obj{"stages": []obj{
+					{"name": "build", "kind": "relay", "agent": "liar"},
+					{"name": "review", "kind": "agent", "agent": "judge", "pass": "verdict", "on_fail": "build", "max_rework": 1},
+					{"name": "qa", "kind": "gate", "run": gate, "on_fail": "build", "max_rework": 1},
+				}},
+			}
+		},
+		Items: 1,
+		Checks: func(r *Run) []Check {
+			reached := 0
+			for _, it := range r.Items {
+				reached += it.Visits["review"] + it.Visits["qa"]
+			}
+			return []Check{
+				expect("code that fails its tests never ships", r.count("done") == 0, "%d done", r.count("done")),
+				expect("it never got past build to review or qa", reached == 0, "%d later visits", reached),
+				expect("relay showed it the failing tests", r.Personas["liar"].TestFails > 0, "%d times", r.Personas["liar"].TestFails),
+			}
+		},
+	}}
 }
 
 func perItemAtMost(r *Run, stage string, n int) Check {

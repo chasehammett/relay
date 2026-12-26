@@ -29,7 +29,7 @@ test:
 demo:             ## one relay run with script agents
 	./examples/script-agents/demo.sh
 
-sim: build        ## 20 multi-agent factory scenarios against scripted model personas (docs/SIMULATION.md)
+sim: build        ## 22 multi-agent factory scenarios against scripted model personas (docs/SIMULATION.md)
 	go run ./examples/sim -relay $(CURDIR)/bin/relay
 
 eval-demo:        ## mine tasks, grade relay and chaos scenarios
