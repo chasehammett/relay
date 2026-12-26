@@ -274,8 +274,9 @@ function pips(it) {
 }
 
 function card(it) {
-  const reworks = (it.history || []).filter((x) => ["fail", "rejected"].includes(base(x.result))).length;
-  const last = (it.history || [])[it.history.length - 1];
+  const hist = it.history || []; // a queued item has none yet
+  const reworks = hist.filter((x) => ["fail", "rejected"].includes(base(x.result))).length;
+  const last = hist[hist.length - 1];
   const live = S.last[it.id];
   const c = h("div", { class: "card " + it.status, onclick: () => openItem(it.id) },
     h("div", { class: "t" }, it.title),

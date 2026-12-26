@@ -54,6 +54,11 @@ jobs:
         run: RELAY="$GITHUB_WORKSPACE/bin/relay" ./examples/factory-demo/headless.sh
       - name: simulation - 22 multi-agent factory scenarios
         run: go run ./examples/sim -relay "$GITHUB_WORKSPACE/bin/relay"
+      - name: real-world pack - fair, and the line ships it in five languages
+        run: |
+          sh examples/realworld/validate.sh
+          RELAY="$GITHUB_WORKSPACE/bin/relay" sh examples/realworld/run.sh oracle -headless | tee /tmp/realworld.txt
+          grep -q '^5/5 items shipped and pass the hidden tests' /tmp/realworld.txt
 
   desktop:
     runs-on: ubuntu-latest

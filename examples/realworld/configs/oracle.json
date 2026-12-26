@@ -1,0 +1,57 @@
+{
+  "_comment": "Not a model: an oracle that applies the reference solutions, to check the line, the five toolchains and the grading without spending tokens.",
+  "agents": {
+    "oracle": {
+      "type": "cli",
+      "command": [
+        "sh",
+        "ORACLE",
+        "{prompt}"
+      ],
+      "timeout_minutes": 5
+    }
+  },
+  "roles": {
+    "planner": "oracle",
+    "worker": "oracle",
+    "verifier": "oracle"
+  },
+  "gates": [
+    {
+      "name": "tests",
+      "run": "./check.sh",
+      "timeout_minutes": 10
+    }
+  ],
+  "max_attempts": 2,
+  "parallel": 1,
+  "max_rounds": 1,
+  "budget_usd": 25,
+  "factory": {
+    "wip": 2,
+    "lessons": true,
+    "stages": [
+      {
+        "name": "build",
+        "kind": "relay",
+        "agent": "oracle"
+      },
+      {
+        "name": "review",
+        "kind": "agent",
+        "agent": "oracle",
+        "pass": "verdict",
+        "on_fail": "build",
+        "max_rework": 2,
+        "playbook": "zstack:review"
+      },
+      {
+        "name": "qa",
+        "kind": "gate",
+        "run": "./check.sh",
+        "on_fail": "build",
+        "max_rework": 2
+      }
+    ]
+  }
+}

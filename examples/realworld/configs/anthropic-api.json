@@ -1,0 +1,71 @@
+{
+  "_comment": "The same line over the Anthropic API, through relay's own harness. Needs ANTHROPIC_API_KEY.",
+  "agents": {
+    "haiku": {
+      "type": "anthropic",
+      "model_id": "claude-haiku-5-5",
+      "allow_shell": false,
+      "context_tokens": 200000
+    },
+    "sonnet": {
+      "type": "anthropic",
+      "model_id": "claude-sonnet-5-5",
+      "allow_shell": false,
+      "context_tokens": 200000
+    },
+    "opus": {
+      "type": "anthropic",
+      "model_id": "claude-opus-5-5",
+      "allow_shell": false,
+      "context_tokens": 200000
+    }
+  },
+  "roles": {
+    "planner": "sonnet",
+    "worker": "haiku",
+    "escalation": "opus",
+    "verifier": "sonnet"
+  },
+  "gates": [
+    {
+      "name": "tests",
+      "run": "./check.sh",
+      "timeout_minutes": 10
+    }
+  ],
+  "max_attempts": 2,
+  "parallel": 1,
+  "max_rounds": 1,
+  "budget_usd": 25,
+  "factory": {
+    "wip": 2,
+    "lessons": true,
+    "stages": [
+      {
+        "name": "build",
+        "kind": "relay",
+        "cascade": [
+          "haiku",
+          "sonnet",
+          "opus"
+        ]
+      },
+      {
+        "name": "review",
+        "kind": "agent",
+        "agent": "opus",
+        "pass": "verdict",
+        "on_fail": "build",
+        "max_rework": 2,
+        "playbook": "zstack:review"
+      },
+      {
+        "name": "qa",
+        "kind": "gate",
+        "run": "./check.sh",
+        "on_fail": "build",
+        "max_rework": 2
+      }
+    ]
+  }
+}

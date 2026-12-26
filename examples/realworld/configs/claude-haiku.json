@@ -1,0 +1,66 @@
+{
+  "_comment": "Claude Haiku alone on every role, for comparison. Uses the Claude Code CLI and its sign-in.",
+  "agents": {
+    "haiku": {
+      "type": "cli",
+      "command": [
+        "claude",
+        "-p",
+        "--model",
+        "haiku",
+        "--permission-mode",
+        "acceptEdits",
+        "--allowedTools",
+        "Bash(./check.sh:*)",
+        "--output-format",
+        "json",
+        "{prompt}"
+      ],
+      "output": "claude-json",
+      "timeout_minutes": 20
+    }
+  },
+  "roles": {
+    "planner": "haiku",
+    "worker": "haiku",
+    "verifier": "haiku"
+  },
+  "gates": [
+    {
+      "name": "tests",
+      "run": "./check.sh",
+      "timeout_minutes": 10
+    }
+  ],
+  "max_attempts": 2,
+  "parallel": 1,
+  "max_rounds": 1,
+  "budget_usd": 25,
+  "factory": {
+    "wip": 2,
+    "lessons": true,
+    "stages": [
+      {
+        "name": "build",
+        "kind": "relay",
+        "agent": "haiku"
+      },
+      {
+        "name": "review",
+        "kind": "agent",
+        "agent": "haiku",
+        "pass": "verdict",
+        "on_fail": "build",
+        "max_rework": 2,
+        "playbook": "zstack:review"
+      },
+      {
+        "name": "qa",
+        "kind": "gate",
+        "run": "./check.sh",
+        "on_fail": "build",
+        "max_rework": 2
+      }
+    ]
+  }
+}
