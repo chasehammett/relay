@@ -38,6 +38,11 @@ type Request struct {
 	Check func(ctx context.Context) (output string, ok bool)
 	// Trace, if set, receives each step of relay's harness as it happens.
 	Trace func(HarnessEvent)
+	// Require, if set, reads the model's final answer. A non-empty return
+	// is sent back to the model, at most twice, for an answer that lacks
+	// something the caller needs (a review without its VERDICT line). It
+	// is far cheaper than rerunning the whole call. CLI agents ignore it.
+	Require func(answer string) (followUp string)
 }
 
 // Timed limits every call to an agent to D. A call that hits the limit fails

@@ -155,8 +155,11 @@ func (f *Foreman) agentCall(ctx context.Context, it *Item, st config.Stage, visi
 		lessons = f.Store.Lessons(st.Name, 12)
 	}
 	prompt := stagePrompt(pb, st, it, ref, f.docs(it), diff, lessons)
-	res, err := ag.Run(ctx, agent.Request{Role: "stage:" + st.Name, Task: it.ID, Prompt: prompt, Dir: dir,
-		Trace: f.tracer(it.ID, st.Name, ag.Name())})
+	req := agent.Request{Role: "stage:" + st.Name, Task: it.ID, Prompt: prompt, Dir: dir}
+	if st.PassRule() == config.PassVerdict {
+		req.Require = requireVerdict
+	}
+	res, ag, err := f.runWithFallback(ctx, ag, req, it.ID, st.Name)
 	o := outcome{agent: ag.Name(), cost: res.CostUSD, tokens: res.InputTokens + res.OutputTokens}
 	if res.Agent != "" {
 		o.agent = res.Agent
@@ -169,6 +172,82 @@ func (f *Foreman) agentCall(ctx context.Context, it *Item, st config.Stage, visi
 	o.artifact = out + "\n\n<!-- playbook: " + pb.Source + " -->\n"
 	o.result, o.summary = judge(out, st.PassRule())
 	return o
+}
+
+// runWithFallback runs an agent station's call and, when the agent fails,
+// the agent resilience.fallbacks names for it, following chains and never
+// trying one twice. relay stages get the same from the pipeline; without
+// this a dead endpoint on an agent station failed the item even with a
+// healthy fallback configured. The cost of failed attempts is kept.
+func (f *Foreman) runWithFallback(ctx context.Context, ag agent.Agent, req agent.Request, item, stage string) (agent.Result, agent.Agent, error) {
+	rs := f.config().Resilience
+	fallbacks := rs.Fallbacks
+	f.mu.Lock()
+	b := f.agents
+	f.mu.Unlock()
+	tried := map[string]bool{}
+	var spent float64
+	for {
+		req.Trace = f.tracer(item, stage, ag.Name())
+		res, err := f.runRetrying(ctx, ag, req, rs, item, stage)
+		res.CostUSD += spent
+		if err == nil || ctx.Err() != nil {
+			return res, ag, err
+		}
+		spent = res.CostUSD
+		tried[ag.Name()] = true
+		next := fallbacks[ag.Name()]
+		if next == "" || tried[next] || b == nil {
+			return res, ag, err
+		}
+		fb, ferr := b.Get(next)
+		if ferr != nil {
+			return res, ag, err
+		}
+		f.Store.Log(item, Activity{Time: time.Now(), Stage: stage, Source: ag.Name(), Err: true,
+			Text: fmt.Sprintf("%s failed (%s); falling back to %s", ag.Name(), firstLine(redact.String(err.Error())), next)})
+		f.logf("%s: %s: %s failed; falling back to %s", item, stage, ag.Name(), next)
+		ag = fb
+	}
+}
+
+// runRetrying is one agent's call with resilience.call_retries retries of
+// errors that may pass on a second try (a 429, a 5xx, a timeout), backing
+// off as the pipeline does and honouring Retry-After.
+func (f *Foreman) runRetrying(ctx context.Context, ag agent.Agent, req agent.Request, rs config.Resilience, item, stage string) (agent.Result, error) {
+	wait := time.Duration(rs.Backoff() * float64(time.Second))
+	maxWait := time.Duration(rs.MaxBackoff() * float64(time.Second))
+	var spent float64
+	for attempt := 0; ; attempt++ {
+		res, err := ag.Run(ctx, req)
+		res.CostUSD += spent
+		if err == nil || attempt >= rs.Retries() || !agent.Retryable(err) || ctx.Err() != nil {
+			return res, err
+		}
+		spent = res.CostUSD
+		d := wait
+		if ra := agent.RetryAfter(err); ra > 0 {
+			d = ra
+		}
+		d = min(d, maxWait)
+		f.Store.Log(item, Activity{Time: time.Now(), Stage: stage, Source: ag.Name(), Err: true,
+			Text: fmt.Sprintf("%s failed (%s); retrying in %s", ag.Name(), firstLine(redact.String(err.Error())), d)})
+		select {
+		case <-ctx.Done():
+			return res, err
+		case <-time.After(d):
+		}
+		wait *= 2
+	}
+}
+
+// requireVerdict asks a reviewer that forgot its VERDICT line for one, in
+// the same conversation, instead of failing the visit and rerunning it.
+func requireVerdict(answer string) string {
+	if _, ok := verdict(answer); ok || strings.TrimSpace(answer) == "" {
+		return ""
+	}
+	return "Your review has no verdict. Reply with your full review again, ending with exactly one line: VERDICT: PASS or VERDICT: FAIL."
 }
 
 // judge applies a pass rule to an answer.

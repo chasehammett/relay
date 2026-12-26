@@ -60,11 +60,23 @@ pass must be false if any gate failed or the goal is not fully met. issues must 
 	return b.String()
 }
 
+// firstLine is a message's headline for logs and events. A first line that
+// only introduces what follows ("last failure:") takes the next non-empty
+// line with it, so the reason is not cut off.
 func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
+	i := strings.IndexByte(s, '\n')
+	if i < 0 {
+		return s
 	}
-	return s
+	head := s[:i]
+	if strings.HasSuffix(strings.TrimSpace(head), ":") {
+		for _, l := range strings.Split(s[i+1:], "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				return strings.TrimSpace(head) + " " + l
+			}
+		}
+	}
+	return head
 }
 
 func truncate(s string, n int) string {

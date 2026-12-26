@@ -100,7 +100,8 @@ func newRig(t *testing.T, bp config.Factory, agents map[string]*scripted) *rig {
 	retryDelay = 20 * time.Millisecond
 	repo := newRepo(t)
 	cfg := &config.Config{Agents: map[string]config.AgentSpec{}, Roles: config.Roles{Planner: "w", Worker: "w", Verifier: "w"}, Factory: &bp,
-		Parallel: 2, MaxAttempts: 2, MaxRounds: 1, MaxTasks: 10, MaxFixTasks: 5}
+		Parallel: 2, MaxAttempts: 2, MaxRounds: 1, MaxTasks: 10, MaxFixTasks: 5,
+		Resilience: config.Resilience{BackoffSeconds: 0.001, MaxBackoffSeconds: 0.01}}
 	agents["w"] = &scripted{answer: func(int, agent.Request) (string, error) { return "unused", nil }}
 	for name := range agents {
 		cfg.Agents[name] = config.AgentSpec{Type: "cli", Command: []string{"true"}}

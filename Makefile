@@ -6,7 +6,7 @@ GOCYCLO     := github.com/fzipp/gocyclo/cmd/gocyclo@v0.6.0
 # Non-test functions above this cyclomatic complexity fail the lint.
 MAX_COMPLEXITY := 15
 
-.PHONY: build check lint test demo eval-demo spec-check
+.PHONY: build check lint test demo sim eval-demo spec-check
 
 build:            ## build bin/relay
 	go build -o bin/relay ./cmd/relay
@@ -28,6 +28,9 @@ test:
 
 demo:             ## one relay run with script agents
 	./examples/script-agents/demo.sh
+
+sim: build        ## 20 multi-agent factory scenarios against scripted model personas (docs/SIMULATION.md)
+	go run ./examples/sim -relay $(CURDIR)/bin/relay
 
 eval-demo:        ## mine tasks, grade relay and chaos scenarios
 	./examples/eval-demo/demo.sh

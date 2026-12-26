@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"sort"
 	"sync"
 	"time"
@@ -61,7 +62,16 @@ func (s *resilienceState) success(name string) {
 // agent exiting 1, trips the breaker only when the streak spans at least two
 // different tasks: an agent that is really broken fails on everything, while
 // one task it cannot do should not take it out of the rest of the run.
+//
+// A rate limit (429) does not count: the endpoint answered, it only asked
+// for less traffic, and the retry already waits as long as it said. Taking
+// it out would turn a busy provider into a failed run. Found by the
+// multi-agent simulation (examples/sim, flaky-provider).
 func (s *resilienceState) failure(name, task string, err error, threshold int) bool {
+	var he *agent.HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusTooManyRequests {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.consecutive == nil {

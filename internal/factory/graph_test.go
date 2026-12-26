@@ -60,12 +60,14 @@ func TestPanelQuorum(t *testing.T) {
 	}
 }
 
-// With quorum "all", a panelist that errors makes the visit an error, so
-// the station is retried rather than passed on two reviews out of three.
+// With quorum "all", a panelist that keeps erroring through its call
+// retries makes the visit an error, so the station is retried rather than
+// passed on two reviews out of three. (One error is absorbed by the call
+// retries inside the visit.)
 func TestPanelErrorIsRetriedNotPassed(t *testing.T) {
 	pass := answers("Fine.\nVERDICT: PASS")
 	flaky := &scripted{answer: func(n int, _ agent.Request) (string, error) {
-		if n == 1 {
+		if n <= 3 { // the first call and its two retries
 			return "", errors.New("model server restarting")
 		}
 		return "Fine.\nVERDICT: PASS", nil

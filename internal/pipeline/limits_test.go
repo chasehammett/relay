@@ -221,3 +221,27 @@ func TestFixTasksAreCapped(t *testing.T) {
 		t.Fatalf("want 10 fix tasks with the overflow folded into the last, got %d", len(got))
 	}
 }
+
+// A rate-limited worker is busy, not dead: 429s never trip the breaker,
+// while the same number of 503s does. Found by the multi-agent simulation
+// (examples/sim, flaky-provider), where a provider that throttled a few
+// times in a row failed the whole build.
+func TestRateLimitsDoNotTripBreaker(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		trips  int
+	}{{429, 0}, {503, 1}} {
+		w := &counting{inner: writer().agent("w"), fail: 3, err: &agent.HTTPError{Status: tc.status}}
+		f := setup(t, &config.Config{Parallel: 1, MaxRounds: 1, MaxAttempts: 2,
+			Resilience: config.Resilience{BackoffSeconds: 0.001, MaxBackoffSeconds: 0.001}},
+			static("p", twoTasks), w, nil, static("v", pass))
+		f.p.Sleep = func(context.Context, time.Duration) error { return nil }
+		rep, _ := f.p.Run(context.Background(), "goal")
+		if rep.Resilience.BreakerTrips != tc.trips {
+			t.Errorf("%d x3: %d breaker trips, want %d (%+v)", tc.status, rep.Resilience.BreakerTrips, tc.trips, rep.Resilience)
+		}
+		if tc.status == 429 && !rep.Passed {
+			t.Errorf("a throttled worker should finish the run once the limit lifts")
+		}
+	}
+}

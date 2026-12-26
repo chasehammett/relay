@@ -37,7 +37,7 @@ The `build` station is the real relay pipeline. The reviewer fails every item's 
 
 ### Station kinds
 
-- **agent**: one call to one agent. The agent runs in a throwaway checkout of the item's code. It sees the item, the documents from earlier stations, and the diff so far. Its answer is the station's document. With `"pass": "verdict"`, the answer must end with `VERDICT: PASS` or `VERDICT: FAIL`. An answer with no verdict line counts as a station error, never as a pass.
+- **agent**: one call to one agent. The agent runs in a throwaway checkout of the item's code. It sees the item, the documents from earlier stations, and the diff so far. Its answer is the station's document. With `"pass": "verdict"`, the answer must end with `VERDICT: PASS` or `VERDICT: FAIL`. A model that leaves the line off is asked for it in the same conversation, up to twice; an answer still without one counts as a station error, never as a pass.
 - **relay**: the full planner → workers → verifier pipeline. The goal is the item plus every earlier station's document. A rework starts from the previous attempt's integration branch, with the feedback added to the goal. Each run is an ordinary relay run in `.relay/runs/<id>/`, so `relay view` and `relay pr` work on it.
 - **gate**: a shell command on the item's code. Exit 0 passes. `{branch}`, `{base}` and `{item}` are filled in, shell-quoted.
 - **human**: the item waits for an operator to approve it or send it back. An operator's note becomes the rework feedback.
@@ -50,7 +50,7 @@ The `build` station is the real relay pipeline. The reviewer fails every item's 
 | fail | Sends it back to `on_fail` with the station's answer as feedback, up to `max_rework` times (default 2). With no `on_fail`, or past the limit, the item fails |
 | error | The station broke (crash, timeout, no verdict). It retries the same station twice, then fails the item |
 
-Failed items in a row count toward the andon (`stop_after_failures`, default 3). When the count is reached, the line stops. Running stations finish, and nothing new starts until an operator restarts the line. A broken model or gate therefore stops early and does not burn through the whole queue. A station that errors is retried after 5 seconds, then after 10, so a model server that is restarting is not hit three times in a second. A failed item can be retried. It goes back to the station where it stopped, with fresh rework and error budgets.
+Failed items in a row count toward the andon (`stop_after_failures`, default 3). When the count is reached, the line stops. Running stations finish, and nothing new starts until an operator restarts the line. A broken model or gate therefore stops early and does not burn through the whole queue. Agent stations follow the `resilience` settings like relay stages do: a call that fails with a 429, a 5xx or a timeout is retried `call_retries` times with backoff (honouring `Retry-After`), then handed to the agent `fallbacks` names, chains followed, and the visit records the agent that actually answered. Only after that is it a station error. A station that errors is retried after 5 seconds, then after 10, so a model server that is restarting is not hit three times in a second. A failed item can be retried. It goes back to the station where it stopped, with fresh rework and error budgets.
 
 ## The blueprint
 
@@ -296,6 +296,7 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
   - rework through the cascade (`TestReworkEscalatesThroughTheCascade`)
   - the rework limit (`TestReworkLimit`) and the andon (`TestAndonStopsTheLine`)
   - station errors (`TestStationErrorsAreRetriedThenFail`)
+  - retries and fallbacks on agent stations (`TestAgentStationRetriesTransientErrors`, `TestAgentStationFallsBack`, `TestFallbackCycleStops`)
   - missing verdicts (`TestMissingVerdictIsNotAPass`)
   - gates as feedback (`TestGateFailureIsFeedback`)
   - human rejection (`TestHumanRejectReworks`)

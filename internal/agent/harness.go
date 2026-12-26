@@ -59,6 +59,8 @@ type HarnessStats struct {
 	Edits        int `json:"edits"`       // successful write_file and edit_file calls
 	Checks       int `json:"checks"`      // check runs before finishing
 	ChecksFailed int `json:"checks_failed"`
+	Retries      int `json:"retries,omitempty"`  // turns retried in place after a transient error
+	Required     int `json:"required,omitempty"` // follow-ups for an answer missing what the caller needs
 }
 
 // HarnessEvent is one step of the loop, for live display (relay agent).
@@ -77,6 +79,44 @@ type harness struct {
 	maxChecks     int // check runs allowed before finishing; 0 means 2, negative none
 	toolsCfg      toolConfig
 	price         func(in, out int64) float64
+}
+
+// Turn retries: a transient error on one turn (a 429, a 5xx, a dropped
+// connection) is retried in place, so the conversation so far is kept
+// instead of the whole task starting over. A server's Retry-After is
+// honoured up to turnMaxWait. Only after these does the call fail and the
+// resilience layer (whole-call retries, fallbacks, the breaker) take over.
+var (
+	turnRetries = 3
+	turnBackoff = time.Second
+	turnMaxWait = 30 * time.Second
+)
+
+// turnRetrying is one model turn with in-place retries of transient errors.
+func (h harness) turnRetrying(ctx context.Context, m chatModel, msgs []hMsg, tools []toolSpec, st *HarnessStats, emit func(HarnessEvent)) (hTurn, error) {
+	wait := turnBackoff
+	for attempt := 0; ; attempt++ {
+		t, err := m.turn(ctx, harnessSystem, msgs, tools)
+		// On the first turn there is nothing to keep: fail fast and let the
+		// resilience layer retry or fall back, so a dead endpoint costs no
+		// extra waiting here.
+		if err == nil || attempt >= turnRetries || len(msgs) < 2 || !Transport(err) || ctx.Err() != nil {
+			return t, err
+		}
+		d := wait
+		if ra := RetryAfter(err); ra > 0 {
+			d = ra
+		}
+		d = min(d, turnMaxWait)
+		st.Retries++
+		emit(HarnessEvent{Kind: "retry", Detail: fmt.Sprintf("turn failed (%v); retrying in %s, attempt %d of %d", firstLineOf(err.Error()), d, attempt+1, turnRetries), Err: true})
+		select {
+		case <-ctx.Done():
+			return t, err
+		case <-time.After(d):
+		}
+		wait *= 2
+	}
 }
 
 const harnessSystem = `You are a coding agent working inside a git checkout. Paths are relative to the checkout root.
@@ -122,7 +162,7 @@ func (h harness) run(ctx context.Context, m chatModel, req Request) (Result, err
 		if cw.over(msgs) {
 			msgs = h.compact(ctx, m, msgs, cw, st, &res, emit)
 		}
-		t, err := m.turn(ctx, harnessSystem, msgs, tools)
+		t, err := h.turnRetrying(ctx, m, msgs, tools, st, emit)
 		if err != nil {
 			return finish(fmt.Errorf("agent %s: %w", h.name, err))
 		}
@@ -190,8 +230,21 @@ func (h harness) notDone(ctx context.Context, req Request, t hTurn, st *HarnessS
 		emit(HarnessEvent{Kind: "truncated"})
 		return "Your reply was cut off at the output token limit. Continue from where it stopped, in smaller steps: use edit_file for changes instead of rewriting whole files.", true
 	}
-	return h.check(ctx, req, st, maxChecks, emit)
+	if next, again := h.check(ctx, req, st, maxChecks, emit); again {
+		return next, true
+	}
+	if req.Require != nil && st.Required < maxRequire {
+		if next := req.Require(t.Text); next != "" {
+			st.Required++
+			emit(HarnessEvent{Kind: "require", Detail: firstLineOf(next), Err: true})
+			return next, true
+		}
+	}
+	return "", false
 }
+
+// maxRequire is how many times a Require follow-up is sent in one call.
+const maxRequire = 2
 
 // call runs one tool call, repairing what it can. It returns the result
 // text, whether it is an error, and whether the call needed repair.

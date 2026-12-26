@@ -252,8 +252,8 @@ internal/factory/       the software factory: work items, stations, panels, less
 internal/models/        hardware detection, the open-weight model catalog, vLLM and Ollama setup
 internal/server/        the control panel: JSON API, explorer and graphs, and the embedded web UI (ui/)
 internal/notes/         reads Markdown the way Obsidian does: properties, tags, wikilinks, link resolution
-docs/                   learn/ (start here), DESIGN.md, HARNESS.md, FACTORY.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
-examples/               keyless demos (script-agents, eval-demo, factory-demo, fakemodel), configs, a GitHub Actions workflow
+docs/                   learn/ (start here), DESIGN.md, HARNESS.md, FACTORY.md, SIMULATION.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
+examples/               keyless demos (script-agents, eval-demo, factory-demo, fakemodel), the multi-agent simulation (sim), configs, a GitHub Actions workflow
 scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, check_docs.py
 ```
 
@@ -264,6 +264,7 @@ scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, ch
 ```sh
 make check     # gofmt, go vet, go test -race -cover
 make lint      # staticcheck (all checks), errcheck, govulncheck, complexity budget, doc references
+make sim       # 20 multi-agent factory scenarios against scripted model personas
 ```
 
 Both run in CI. Lint is clean:
@@ -273,11 +274,12 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 187 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
+There are 211 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.
 - **OpenAI adapter and GitHub client:** tested against fake servers that speak the real wire formats.
+- **Multi-agent simulation:** 20 scenarios drive the real binary through factory lines with many agents at once. Scripted personas speak both the OpenAI and Anthropic APIs, write tool calls in every sloppy format, error, rate-limit, die, review leniently or strictly, and forget verdicts. The scenarios cover cascades, panels under each quorum, fallbacks, the andon, load under concurrency caps, and compaction. The first run found five bugs, now fixed. See [docs/SIMULATION.md](docs/SIMULATION.md).
 - **Harness:** eight open-model failure modes over HTTP (all pass; relay 0.1 passed one), repair rules, compaction that never sends a turn over the window, and checks inside the loop. `relay agent` is tested on the built binary.
 - **Factory:** the whole line, rework through the cascade, the andon, WIP limits, cancellation and crash recovery, on real git repositories, with the real pipeline as a station. Panels under each quorum, a panelist that errors, lessons reaching the next item, and a vault whose every wikilink resolves. The panel's API is tested over HTTP, including token checks, config edits that must validate before they write, and an explorer that will not serve an ignored `.env`, a path with `../` or a symlink out of the checkout.
 - **MCP server:** tested in memory and over stdio against the built binary, with the official Go SDK client.
@@ -294,6 +296,7 @@ Bugs found and fixed:
 - [DESIGN.md](docs/DESIGN.md): architecture and the reasoning behind each decision
 - [HARNESS.md](docs/HARNESS.md): relay's agent loop, what it repairs, other harnesses on the same model, `relay agent`
 - [FACTORY.md](docs/FACTORY.md): the software factory, the control panel, the desktop app, and running on your own hardware
+- [SIMULATION.md](docs/SIMULATION.md): 20 multi-agent scenarios against scripted model personas, their results, and the bugs they found
 - [MODELS.md](docs/MODELS.md): the open-weight model catalog and where each figure comes from
 - [EVALUATION.md](docs/EVALUATION.md): how tasks are mined and graded, and how to read the report
 - [RESILIENCE.md](docs/RESILIENCE.md): failure handling, chaos scenarios and the safety invariant

@@ -6,7 +6,7 @@ Agents fail. Endpoints return 503s, CLIs crash, models time out, rate limits hit
 
 ## The mechanisms
 
-Every agent call, for every role, goes through `pipeline.call` (`internal/pipeline/resilience.go`):
+Every agent call, for every role, goes through `pipeline.call` (`internal/pipeline/resilience.go`). Factory agent stations follow the same `call_retries`, backoff and `fallbacks` (`runWithFallback` in `internal/factory/stages.go`). Inside one call, relay's harness also retries a transient error on any turn after the first, in place, so the conversation is kept (`docs/HARNESS.md`).
 
 1. **Retry, if retrying can help.** Errors are classified first (`internal/agent/errors.go`).
     - Retried: 408, 429 and 5xx responses, Bedrock throttling and server errors, timeouts, crashes and unreachable endpoints.
@@ -14,7 +14,7 @@ Every agent call, for every role, goes through `pipeline.call` (`internal/pipeli
     - The first retry waits `backoff_seconds` and each later one doubles it, with up to 50% jitter so parallel workers don't retry in lockstep. A server's `Retry-After` is honoured, and no wait exceeds `max_backoff_seconds` (default 60). `call_retries` (default 2) sets the number of retries.
     - Bedrock's own SDK retries are off, so retries do not stack.
 2. **Fallback.** When an agent's retries run out, the call moves to its configured fallback (`"fallbacks": {"ergo": "claude"}`). Chains are followed and cycles are rejected at config load. The commit, ledger and trace all credit the agent that actually did the work.
-3. **Circuit breaker.** After `breaker_threshold` consecutive failures (default 3), the agent is taken out of the rest of the run and later calls go straight to its fallback. A dead endpoint stops costing retry time. The breaker is per run. Transport failures (timeouts, 5xx, throttling, connection errors, crashes) always count. A plain failure counts only once the streak spans two different tasks, so one task an agent cannot do never takes it out of the run for the others.
+3. **Circuit breaker.** After `breaker_threshold` consecutive failures (default 3), the agent is taken out of the rest of the run and later calls go straight to its fallback. A dead endpoint stops costing retry time. The breaker is per run. Transport failures (timeouts, 5xx, connection errors, crashes) always count. A rate limit (429) never counts: the endpoint is alive and the retry already waits as asked, so a busy provider is not taken out of the run. A plain failure counts only once the streak spans two different tasks, so one task an agent cannot do never takes it out of the run for the others.
 
 Every call also has limits:
 - **Time.** `timeout_minutes` (default 30) applies to every agent type. CLI agents are limited on their whole process group, API agents through `agent.Timed`. A timeout is a transport failure.

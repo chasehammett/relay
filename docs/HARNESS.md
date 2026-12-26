@@ -46,7 +46,11 @@ No single tool result may take more than a quarter of the window. Set `context_t
 
 **Checks inside the loop.** A worker's request carries the run's gates as `Request.Check` (`gateCheck` in `internal/pipeline/workers.go`). When the model says it is done and it changed files, the harness runs the gates. A failure goes back to the model with the gate output, up to `max_checks` times (default 2). Most broken attempts are then fixed inside one call instead of costing a whole new attempt. The gates still run after the call and decide on their own, so the check helps but never passes anything. Planner and verifier calls get no check.
 
-**Stats.** Every call reports `HarnessStats`: turns, tool calls, tool errors, repairs, truncations, compactions, edits and check runs. `relay agent` prints them.
+**Transient errors mid-task.** A 429, a 5xx or a dropped connection on any turn after the first is retried in place, up to three times, waiting 1, 2 then 4 seconds or as long as the server's `Retry-After` asks (at most 30). The conversation so far is resent as it was, so the task does not start over. The first turn is not retried here: there is nothing to keep, and a dead endpoint should reach the resilience layer's retries and fallback quickly. Retries are traced and counted.
+
+**Required answers.** A caller can set `Request.Require` to read the final answer. If it returns a follow-up, the harness sends it in the same conversation, at most twice. Verdict stations use it: a review that forgets its `VERDICT:` line is asked for one instead of failing the visit and rerunning the whole review.
+
+**Stats.** Every call reports `HarnessStats`: turns, tool calls, tool errors, repairs, truncations, compactions, edits, check runs, in-place retries and required follow-ups. `relay agent` prints them.
 
 ## Other harnesses on the same model
 
@@ -123,5 +127,8 @@ An `anthropic` agent calls `POST /v1/messages` with `x-api-key` and `anthropic-v
 - `TestConverseMessagesAlternate`: Bedrock's alternating roles survive tool results followed by check feedback.
 - `TestEditFile`, `TestSearchTools`, `TestToolCallsFromText`, `TestParseArgsRepairs`: the tools and the repair rules.
 - `TestWorkersCanRunTheGatesInsideTheirCall`: the pipeline hands workers, and only workers, the gates.
+- `TestTransientTurnErrorsRetryInPlace` and `TestTurnRetriesSkipFirstTurnAndPermanentErrors`: a 429 and a 500 mid-task are retried with the same conversation; the first turn, a 400 and a fourth failure are not.
+- `TestRequireAsksAgainInTheSameCall`: a missing verdict is asked for in the same call, at most twice.
+- The multi-agent simulation (`docs/SIMULATION.md`) runs every tool-call style on both wire formats through the real binary.
 - `TestExternalHarnessCommands`, `TestHarnessValidation`: the Claude Code and Codex commands and their checks.
 - `TestAgentCommand`: `relay agent` end to end on the built binary.
