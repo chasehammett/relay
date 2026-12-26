@@ -191,9 +191,15 @@ function paint() {
   const v = $("#view");
   v.dataset.view = S.view;
   const views = { line: viewLine, console: viewConsole, files: viewFiles, graph: viewGraph, blueprint: viewBlueprint, models: viewModels, stats: viewStats };
-  const keep = v.scrollTop;
+  // A redraw must not move what someone is reading: keep the page's place,
+  // the board's, and the activity list's (unless it is at the newest line).
+  const keep = v.scrollTop, inner = [".board", ".feed ol"], at = inner.map((q) => { const el = v.querySelector(q); return el && [el.scrollLeft, el.scrollTop, el.scrollHeight]; });
   v.replaceChildren(views[S.view]());
   v.scrollTop = keep;
+  inner.forEach((q, i) => {
+    const el = at[i] && v.querySelector(q);
+    if (el) { el.scrollLeft = at[i][0]; if (at[i][1] > 4) el.scrollTop = at[i][1] + el.scrollHeight - at[i][2]; }
+  });
 }
 
 // ---------- line ----------
@@ -217,7 +223,7 @@ function viewLine() {
   const kpi = (v, l, c, alert) => h("div", { class: "panel kpi" + (alert ? " alert" : ""), style: `--c: var(${c})` }, h("div", { class: "v" }, v), h("div", { class: "l" }, l));
   // The page is redrawn every second while agents work. Starting every
   // animation this far in keeps them running instead of restarting.
-  const wrap = h("div", { style: `--sync: -${(performance.now() / 1000 % 24).toFixed(2)}s` },
+  const wrap = h("div", { class: "linepage", style: `--sync: -${(performance.now() / 1000 % 24).toFixed(2)}s` },
     h("div", { class: "kpis" },
       kpi(running.length, "at work now", "--run"),
       kpi(waiting.length, "waiting for you", "--wait", waiting.length > 0),
@@ -405,7 +411,7 @@ function timeline(it) {
   return h("ol", { class: "timeline" }, (it.history || []).slice().reverse().map((x) => h("li", { class: zero(x.ended) ? "open" : base(x.result) },
     h("div", { class: "s" }, x.stage, h("span", { class: "muted", style: "font-weight:400" }, "visit " + x.visit), x.harness ? h("span", { class: "tag k-agent" }, x.harness) : null),
     h("div", { class: "d" }, [zero(x.ended) ? (it.status === "waiting" ? "waiting for your decision" : "in progress") : x.result, x.agent, stepDur(x), x.cost_usd ? money(x.cost_usd) : null, x.tokens ? x.tokens.toLocaleString() + " tokens" : null].filter(Boolean).join(" · ")),
-    x.summary ? h("div", { class: "sum" }, x.summary) : null,
+    x.summary ? h("div", { class: "sum" }, x.summary.replace(/^#+\s*/gm, "").replace(/\n{2,}/g, "\n")) : null,
     x.artifact ? h("button", { class: "small", style: "margin-top:6px", onclick: () => { S.tab = "docs"; S.item.doc = x.artifact; loadItem(it.id); } }, "Open " + x.artifact) : null)));
 }
 
