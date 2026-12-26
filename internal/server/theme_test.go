@@ -72,3 +72,20 @@ func TestPanelAssetsAreEmbedded(t *testing.T) {
 		}
 	}
 }
+
+// Every script, stylesheet and icon the page asks for must be in the binary.
+func TestPageReferencesResolve(t *testing.T) {
+	b, err := uiFiles.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := regexp.MustCompile(`(?:src|href)="([^":]+)"`).FindAllStringSubmatch(string(b), -1)
+	if len(refs) < 5 {
+		t.Fatalf("found %d references, want at least 5", len(refs))
+	}
+	for _, r := range refs {
+		if _, err := uiFiles.ReadFile("ui/" + r[1]); err != nil {
+			t.Errorf("index.html asks for %q: %v", r[1], err)
+		}
+	}
+}

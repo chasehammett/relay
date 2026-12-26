@@ -227,6 +227,10 @@ The panel has seven pages. Number keys `1` to `7` switch between them, `N` adds 
   - **Folders**: the file structure, folders linked to what they hold.
 
   Hover lights a node's neighbours and dims the rest; drag, pan and scroll to zoom; click opens the note, the item or the page. A side panel has search, filters, the colour groups and the force settings.
+
+  The graph is live. A node at work pulses and a comet runs along each link that carries the work. When an item moves on, a light crosses from its old station to the new one: orange forward, red for rework. An amber ring means the item is waiting for you.
+
+  How much it says follows the zoom (wheel, pinch, `+` and `-`, or the bar at the bottom). **Summary** folds each region into one bubble with its totals; click one to fly in. **Map** shows every node. **Detail** opens a card on each node, with the first lines of a note. Hover a node, or tap it, to expand it at any zoom. With Reduce Motion on, the glow stays and the movement stops.
 - **Blueprint**: a diagram of the line, with the rework paths drawn as arcs, the lint warnings, and the editor for stations, agents, cascades, panels, playbooks, rework targets, limits and lessons. **Copy Mermaid** copies the saved blueprint as a flowchart.
 - **Models**: agents with their model, harness, context window and slots. Also the roles inside a relay build, and the plan for this machine with its GPUs, servers and commands.
 - **Stats**:
@@ -237,7 +241,7 @@ The panel has seven pages. Number keys `1` to `7` switch between them, `N` adds 
   The sent-back count is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
   - the latest lessons, with a link to `LESSONS.md`
 
-The panel takes its look from Obsidian: neutral greys, a violet accent, a left ribbon, tabs, and a graph view. It is dark by default and follows your system's light mode. The first amber look is kept as a theme; switch with the command palette. The choice is kept in the browser.
+The panel is laid out like Obsidian, with a left ribbon, tabs and a graph view. It has six themes: Void (the default), Eclipse (true black), Abyss (teal), Daylight, Obsidian and Amber. Switch with the Theme button or the command palette. Fonts and icons are in the binary, so it looks the same offline. The choice is kept in the browser.
 
 ![Files: a visit note in the vault, with its properties, the panel's reviews, backlinks and a local graph](img/files.png)
 

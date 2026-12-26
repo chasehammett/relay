@@ -110,7 +110,7 @@ relay factory add "Add rate limiting to /login"
   - **Item**: the history, rendered documents, the diff, and a live log.
   - **Console**: run one agent on one task and watch the harness work, on its own branch.
   - **Files**: the vault and the repository in an Obsidian-style explorer, with tabs, a reading view (properties, callouts, tasks, wikilinks, `![[embeds]]`), hover previews, full-text search with matching lines, a tags pane, bookmarks, an outline, backlinks and a local graph. Only files git shows are served, so an ignored `.env` never leaves the machine.
-  - **Graph**: a force-directed graph of the line (stations, agents, items and the files they changed), of the notes and their links, or of the folder structure.
+  - **Graph**: a force-directed graph of the line (stations, agents, items and the files they changed), of the notes and their links, or of the folder structure. Whatever is being worked on glows, with light running along the links that carry it. Hover a node to open it; zoom out for a summary of each region, zoom in for a card on every node.
   - **Blueprint**: a diagram, the lint, and an editor.
   - **Models** and **Stats**: per station, model and harness, including how often a pass was later sent back, and the lessons.
 

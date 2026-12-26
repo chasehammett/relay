@@ -135,7 +135,7 @@ function onEvent(e) {
     later(function cons() { loadConsoles(); if (S.con === e.item) loadConsole(e.item); }, 120);
     return;
   }
-  if (["stage", "status", "created", "lesson"].includes(e.kind)) { delete X.files.vault; delete X.notes.vault; if (X.graph.kind === "line") X.graph.stale = true; }
+  if (["stage", "status", "created", "lesson"].includes(e.kind)) { delete X.files.vault; delete X.notes.vault; if (X.graph.kind === "line" || X.graph.root === "vault") X.graph.stale = true; }
   later(function ref() { refresh(); if (S.open) loadItem(S.open, true); }, 150);
 }
 
@@ -145,7 +145,7 @@ const VIEWS = [
   ["blueprint", "Blueprint", "blueprint"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
 ];
 function go(v) {
-  if (S.view === "graph" && v !== "graph" && X.graph.view) { X.graph.positions = X.graph.view.positions(); X.graph.view.stop(); X.graph.view = null; }
+  if (S.view === "graph" && v !== "graph" && X.graph.view) { saveGraph(); X.graph.view.stop(); X.graph.view = null; }
   if (v !== "files" && X.local) { X.local.stop(); X.local = null; }
   S.view = v; if (v !== "blueprint") S.draft = null; if (v === "console") loadConsoles();
   if (v === "stats") loadLessons();
@@ -180,7 +180,8 @@ function render() {
   renderShell();
   const v = $("#view");
   if (!S.state) { bar("relay"); v.replaceChildren(h("p", { class: "muted" }, S.err ? "Cannot reach relay: " + S.err : "Loading…")); return; }
-  if (S.view === "blueprint" && v.dataset.view === "blueprint" && S.draft) return; // keep a form being typed
+  if (S.view === "blueprint" && v.dataset.view === "blueprint" && S.draft) { lightFlow(); return; } // keep a form being typed
+  if (S.view === "graph" && v.dataset.view === "graph" && X.graph.data) { liveGraph(); return; }
   if ((S.view === "graph" || S.view === "files") && v.dataset.view === S.view) return; // these refresh on their own
   if (S.view === "models" && v.dataset.view === "models" && v.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") return;
   if (S.view === "console" && v.dataset.view === "console" && v.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") { paintConsoleRight(); return; }
@@ -214,7 +215,9 @@ function viewLine() {
     h("span", { class: "muted", style: "font-size:12px" }, h("kbd", {}, "N"), " new item"),
     h("button", { class: "primary", onclick: newItem }, "New work item"));
   const kpi = (v, l, c, alert) => h("div", { class: "panel kpi" + (alert ? " alert" : ""), style: `--c: var(${c})` }, h("div", { class: "v" }, v), h("div", { class: "l" }, l));
-  const wrap = h("div", {},
+  // The page is redrawn every second while agents work. Starting every
+  // animation this far in keeps them running instead of restarting.
+  const wrap = h("div", { style: `--sync: -${(performance.now() / 1000 % 24).toFixed(2)}s` },
     h("div", { class: "kpis" },
       kpi(running.length, "at work now", "--run"),
       kpi(waiting.length, "waiting for you", "--wait", waiting.length > 0),
@@ -236,7 +239,7 @@ function viewLine() {
     const busy = items.filter((i) => i.status === "running").length;
     const wip = stage.wip || bp.wip || 2;
     const ss = byStage[stage.name] || {};
-    add(board, h("section", { class: "col" + (items.length ? "" : " idle") },
+    add(board, h("section", { class: "col" + (items.length ? "" : " idle") + (busy ? " busy" : "") + landed(stage.name, items) },
       h("div", { class: "colhead" },
         h("div", { class: "name" }, h("span", {}, stage.name), h("span", { class: "tag k-" + stage.kind }, stage.kind)),
         h("div", { class: "who", title: who(stage) }, who(stage)),
@@ -275,6 +278,15 @@ function pips(it) {
   }));
 }
 
+// landed marks a station for a moment after an item arrives, so the handoff
+// shows on the line.
+const lands = { at: null, when: {} };
+function landed(stage, items) {
+  const t = performance.now(), first = !lands.at;
+  if (first) lands.at = new Map(S.state.items.map((i) => [i.id, i.stage]));
+  for (const i of items) if (lands.at.get(i.id) !== stage) { lands.at.set(i.id, stage); lands.when[stage] = t; }
+  return t - (lands.when[stage] || -1e9) < 1600 ? " landed" : "";
+}
 function card(it) {
   const hist = it.history || []; // a queued item has none yet
   const reworks = hist.filter((x) => ["fail", "rejected"].includes(base(x.result))).length;
@@ -661,15 +673,24 @@ function flowDiagram(bp) {
       svg.append(s("path", { d: `M${x1} ${top} C ${x1} ${top - lift}, ${x2} ${top - lift}, ${x2} ${top - 2}`, fill: "none", stroke: "var(--accent)", "stroke-width": "1.6", "stroke-dasharray": "5 4", "marker-end": "url(#ahr)", opacity: ".85" }));
       svg.append(s("text", { x: x1 + 6, y: top - 8, "font-size": "10.5", fill: "var(--accent)" }, `fail ↩ ×${st.max_rework || 2}`));
     }
-    if (i < n - 1) svg.append(s("line", { x1: x(i) + W + 2, y1: top + H / 2, x2: x(i + 1) - 4, y2: top + H / 2, stroke: "var(--muted)", "stroke-width": "1.6", "marker-end": "url(#ah)" }));
+    if (i < n - 1) svg.append(s("line", { x1: x(i) + W + 2, y1: top + H / 2, x2: x(i + 1) - 4, y2: top + H / 2, stroke: "var(--muted)", "stroke-width": "1.6", "marker-end": "url(#ah)" }),
+      s("line", { class: "feedline", "data-stage": bp.stages[i + 1].name, x1: x(i) + W + 2, y1: top + H / 2, x2: x(i + 1) - 4, y2: top + H / 2 }));
     const col = `var(${KIND_COLOR[st.kind] || "--muted"})`;
-    svg.append(s("g", {},
+    svg.append(s("g", { class: "fstation", "data-stage": st.name, style: `--c: ${col}` },
       s("rect", { x: x(i), y: top, width: W, height: H, rx: 11, fill: "var(--panel2)", stroke: col, "stroke-width": "1.4" }),
       s("rect", { x: x(i), y: top, width: 4, height: H, rx: 2, fill: col }),
       s("text", { x: x(i) + 14, y: top + 23, "font-size": "13", "font-weight": "700", fill: "var(--ink)" }, trunc(st.name || "(unnamed)", 17)),
       s("text", { x: x(i) + 14, y: top + 41, "font-size": "11", fill: "var(--muted)" }, trunc(st.kind + " · " + who(st), 22))));
   });
+  requestAnimationFrame(lightFlow);
   return h("div", { class: "flowwrap" }, svg);
+}
+// lightFlow lights the stations at work and the links that feed them. It only
+// touches classes, so a form being edited below is left alone.
+function lightFlow() {
+  if (!S.state) return;
+  const on = new Set(S.state.items.filter((i) => i.status === "running").map((i) => i.stage));
+  document.querySelectorAll(".flowwrap [data-stage]").forEach((g) => g.classList.toggle("on", on.has(g.dataset.stage)));
 }
 
 function viewBlueprint() {
@@ -890,6 +911,11 @@ function askToken() {
     const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
     if (typing || e.metaKey || e.ctrlKey || e.altKey || !$("#modal").hidden) return;
     if (e.key === "n" || e.key === "N") { e.preventDefault(); newItem(); }
+    if (S.view === "graph" && X.graph.view) {
+      if (e.key === "+" || e.key === "=") { X.graph.view.zoomBy(1.6); return; }
+      if (e.key === "-") { X.graph.view.zoomBy(1 / 1.6); return; }
+      if (e.key === "0") { X.graph.view.goLevel("map"); return; }
+    }
     const k = Number(e.key); if (k >= 1 && k <= VIEWS.length) go(VIEWS[k - 1][0]);
   });
   refresh(); loadConsoles(); stream();
