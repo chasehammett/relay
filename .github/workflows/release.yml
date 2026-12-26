@@ -28,3 +28,78 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The desktop app (desktop/, Wails) needs each system's own webview, so it
+  # builds on that system and is added to the release GoReleaser made. A
+  # failure here leaves the command-line release in place. The apps are not
+  # code-signed: macOS asks to confirm the first launch (right-click, Open)
+  # and Windows SmartScreen shows "More info, Run anyway".
+  desktop:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: darwin/universal
+          - os: windows-latest
+            target: windows/amd64
+          - os: ubuntu-latest
+            target: linux/amd64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - name: Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+      - name: Linux webview headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: NSIS for the Windows installer
+        if: runner.os == 'Windows'
+        run: choco install nsis -y --no-progress
+      - name: version
+        run: |
+          v="${TAG#v}"
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          sed -i.bak "s/\"productVersion\": \"[^\"]*\"/\"productVersion\": \"$v\"/" desktop/wails.json && rm desktop/wails.json.bak
+      - name: build
+        working-directory: desktop
+        run: |
+          flags=(-clean -platform "${{ matrix.target }}" -ldflags "-X main.version=$VERSION")
+          case "$RUNNER_OS" in
+            Linux) flags+=(-tags webkit2_41) ;;
+            Windows) flags+=(-nsis) ;;
+          esac
+          wails build "${flags[@]}"
+      - name: package
+        working-directory: desktop/build/bin
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          case "$RUNNER_OS" in
+            macOS)
+              hdiutil create -volname relay -srcfolder relay.app -ov -format UDZO "$RUNNER_TEMP/out/relay-$VERSION-macos-universal.dmg" ;;
+            Windows)
+              cp relay-amd64-installer.exe "$RUNNER_TEMP/out/relay-$VERSION-windows-amd64-setup.exe"
+              7z a "$RUNNER_TEMP/out/relay-$VERSION-windows-amd64-portable.zip" relay.exe ;;
+            Linux)
+              mkdir -p pkg/relay
+              cp relay pkg/relay/relay-desktop
+              cp ../appicon.png pkg/relay/relay.png
+              printf '[Desktop Entry]\nName=relay\nComment=The software factory for coding agents\nExec=relay-desktop %%F\nIcon=relay\nType=Application\nCategories=Development;\n' > pkg/relay/relay.desktop
+              tar -C pkg -czf "$RUNNER_TEMP/out/relay-$VERSION-linux-amd64-desktop.tar.gz" relay ;;
+          esac
+          ls -la "$RUNNER_TEMP/out"
+      - name: upload to the release
+        run: gh release upload "$TAG" "$RUNNER_TEMP"/out/* --clobber

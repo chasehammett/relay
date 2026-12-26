@@ -109,13 +109,13 @@ relay factory add "Add rate limiting to /login"
   - **Blueprint**: a diagram, the lint, and an editor.
   - **Models** and **Stats**: per station, model and harness, including how often a pass was later sent back, and the lessons.
 
-  <kbd>⌘K</kbd> opens a command palette, <kbd>⌘O</kbd> a quick switcher over every file and <kbd>⌘⇧F</kbd> search. The panel uses Obsidian's palette by default (the first amber look is a theme in the palette) and follows your system's light mode. It binds to loopback by default; anywhere else it requires a token. `relay desktop` opens the same panel in a native window.
+  <kbd>⌘K</kbd> opens a command palette, <kbd>⌘O</kbd> a quick switcher over every file and <kbd>⌘⇧F</kbd> search. The panel uses Obsidian's palette by default (the first amber look is a theme in the palette) and follows your system's light mode. It binds to loopback by default; anywhere else it requires a token. The [desktop app](docs/FACTORY.md#desktop-app) for macOS, Windows and Linux opens the same panel in a native window.
 
 The keyless demo runs the whole line against a scripted open model behind an OpenAI-compatible API, so every station goes through relay's harness: `sh examples/factory-demo/demo.sh`. Details are in [docs/FACTORY.md](docs/FACTORY.md), and the model catalog, with sources, is in [docs/MODELS.md](docs/MODELS.md).
 
 ## Use it
 
-Install a release binary from [Releases](https://github.com/chasehammett/relay/releases), or build it:
+Download the desktop app or the command-line binary from [Releases](https://github.com/chasehammett/relay/releases): a `.dmg` for macOS, a setup `.exe` for Windows, and a `.tar.gz` for Linux (see [Desktop app](docs/FACTORY.md#desktop-app)). Or build the command:
 
 ```sh
 go install github.com/chasehammett/relay/cmd/relay@latest

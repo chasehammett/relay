@@ -261,7 +261,35 @@ While `relay serve` runs, it owns the line (`.relay/factory/lock`). `relay facto
 
 ## Desktop app
 
-`relay desktop` opens the same panel in a native window. It starts its own server on a random loopback port, with a fresh token, and a system webview opens it. The webview is WebKit on macOS and Linux, and WebView2 on Windows. The window needs cgo, so it is a separate build:
+relay ships as an app for macOS, Windows and Linux, built with [Wails](https://wails.io) in `desktop/`. Like the Claude and Slack desktop apps, it shows a web interface in a native window. It uses the system's own webview instead of bundling Chromium, so the app is about 20 MB: WebKit on macOS and Linux, WebView2 on Windows.
+
+- **Start page:** open a repository with a native folder picker, or pick a recent one. Folders that have no `relay.json`, or one without a factory line, are offered the starter config.
+- **The panel:** each repository's line runs in the app, on a random loopback port with a fresh token, and the window shows its panel. Opening another folder stops the current line after its running stations finish.
+- **Native menus:** File › Open Folder (⌘O or Ctrl+O), File › Start Page (⇧⌘H or Ctrl+Shift+H), File › Reload, Edit, and Window.
+- **One copy at a time:** launching it again brings the window forward, and a folder given on the command line opens there.
+- **Remembers and logs:** recent folders are kept in the user config folder (`relay/desktop.json`), and the line's log in the user cache folder (`relay/desktop.log`).
+
+Each release has `relay-<version>-macos-universal.dmg`, `relay-<version>-windows-amd64-setup.exe` (plus a portable zip) and `relay-<version>-linux-amd64-desktop.tar.gz`. The release workflow builds each on its own system. The apps are not code-signed yet:
+- **macOS:** asks you to confirm the first launch. Right-click the app and choose Open.
+- **Windows:** SmartScreen shows "Windows protected your PC". Choose More info, then Run anyway.
+
+Signing needs an Apple Developer account, and optionally a Windows certificate.
+
+To build it yourself:
+
+```sh
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+cd desktop
+wails build                      # macOS (Xcode command-line tools) and Windows
+wails build -tags webkit2_41     # Linux: apt install libgtk-3-dev libwebkit2gtk-4.1-dev
+```
+
+The app lives in its own Go module, so the command-line build never needs cgo. It shares `internal/panel` with `relay serve`, and `internal/panel/panel_test.go` covers what the app relies on. CI builds it on Linux on every push.
+
+### relay desktop
+
+
+`relay desktop`, a build of the command with a window, opens the panel for the repository you run it in. It starts its own server on a random loopback port, with a fresh token, and a system webview opens it. The webview is WebKit on macOS and Linux, and WebView2 on Windows. The window needs cgo, so it is a separate build:
 
 ```sh
 go build -tags desktop -o relay-desktop ./cmd/relay   # macOS and Windows: no extra packages

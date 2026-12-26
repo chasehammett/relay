@@ -77,3 +77,11 @@ jobs:
         run: PKG_CONFIG_PATH="$RUNNER_TEMP/pc" go build -tags desktop -o relay-desktop ./cmd/relay
       - name: vet the desktop build
         run: PKG_CONFIG_PATH="$RUNNER_TEMP/pc" go vet -tags desktop ./cmd/relay
+      - name: Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4
+      - name: build the desktop app (desktop/, Wails)
+        working-directory: desktop
+        run: |
+          go vet -tags webkit2_41 .
+          wails build -tags webkit2_41 -s -ldflags "-X main.version=ci"
+          test -x build/bin/relay

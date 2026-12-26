@@ -45,7 +45,7 @@ func cmdDesktop(ctx context.Context, args []string) error {
 	sctx, stop := context.WithCancel(ctx)
 	defer stop()
 	errc := make(chan error, 1)
-	go func() { errc <- servePanel(sctx, f, ln, token, url, false, nil) }()
+	go func() { errc <- servePanel(sctx, f, ln, token, url, false) }()
 
 	w := webview.New(false)
 	defer w.Destroy()

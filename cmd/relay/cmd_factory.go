@@ -17,7 +17,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -25,7 +24,7 @@ import (
 	"github.com/chasehammett/relay/internal/config"
 	"github.com/chasehammett/relay/internal/factory"
 	"github.com/chasehammett/relay/internal/models"
-	"github.com/chasehammett/relay/internal/server"
+	"github.com/chasehammett/relay/internal/panel"
 	"github.com/chasehammett/relay/internal/workspace"
 )
 
@@ -97,31 +96,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 // openFactory loads the config, the repository and the store.
 func openFactory(ctx context.Context, cfgPath, dir string) (*factory.Foreman, error) {
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.Factory == nil {
-		return nil, fmt.Errorf("%s has no factory blueprint; add the default one with relay init -factory -c %s, or run relay setup -write", cfgPath, cfgPath)
-	}
-	root, err := workspace.Root(ctx, dir)
-	if err != nil {
-		return nil, fmt.Errorf("%s is not inside a git repository: %w", dir, err)
-	}
-	store, err := factory.OpenStore(filepath.Join(root, ".relay", "factory"))
-	if err != nil {
-		return nil, err
-	}
-	abs, _ := filepath.Abs(cfgPath)
-	f, err := factory.NewForeman(root, cfg, abs, store, func(c *config.Config) *config.Builder {
-		return config.NewBuilder(ctx, c, nil)
-	})
-	if err != nil {
-		_ = store.Close()
-		return nil, err
-	}
-	f.Log = os.Stderr
-	return f, nil
+	return panel.Open(ctx, cfgPath, dir, os.Stderr)
 }
 
 const factoryUsage = `relay factory: work items on the line
@@ -396,40 +371,20 @@ func cmdServe(ctx context.Context, args []string) error {
 	if *token != "" {
 		url += "#token=" + *token
 	}
-	return servePanel(ctx, f, ln, *token, url, *openUI, nil)
+	return servePanel(ctx, f, ln, *token, url, *openUI)
 }
 
-// servePanel runs the line and the panel until ctx ends. ready, if set, is
-// called with the panel URL once it is serving (relay desktop uses it).
-func servePanel(ctx context.Context, f *factory.Foreman, ln net.Listener, token, url string, openUI bool, ready func(string)) error {
-	srv := &http.Server{Handler: (&server.Server{F: f, Token: token}).Handler(), ReadHeaderTimeout: 10 * time.Second}
-	lctx, stop := context.WithCancel(ctx)
-	defer stop()
-	done := make(chan struct{})
-	go func() { f.Run(lctx); close(done) }()
-	go func() {
-		<-lctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(sctx)
-	}()
-	fmt.Fprintf(os.Stderr, "relay control panel: %s\n", url)
-	if token != "" {
-		fmt.Fprintln(os.Stderr, "the link carries the token; keep it private. Behind a public address, put TLS in front (Caddy, nginx) or reach it over an SSH tunnel.")
-	}
-	if openUI {
-		_ = openBrowser(ctx, url)
-	}
-	if ready != nil {
-		ready(url)
-	}
-	err := srv.Serve(ln)
-	stop()
-	<-done
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
+// servePanel runs the line and the panel until ctx ends.
+func servePanel(ctx context.Context, f *factory.Foreman, ln net.Listener, token, url string, openUI bool) error {
+	return panel.Serve(ctx, f, ln, token, func() {
+		fmt.Fprintf(os.Stderr, "relay control panel: %s\n", url)
+		if token != "" {
+			fmt.Fprintln(os.Stderr, "the link carries the token; keep it private. Behind a public address, put TLS in front (Caddy, nginx) or reach it over an SSH tunnel.")
+		}
+		if openUI {
+			_ = openBrowser(ctx, url)
+		}
+	})
 }
 
 func isLoopback(host string) bool {

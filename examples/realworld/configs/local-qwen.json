@@ -1,0 +1,57 @@
+{
+  "_comment": "A local open-weight model (Qwen2.5-Coder-3B on llama.cpp) on every role, through relay's own harness. Start llama-server on port 8080 first.",
+  "agents": {
+    "qwen": {
+      "type": "openai",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model_id": "qwen2.5-coder-3b",
+      "api_key_env": "",
+      "context_tokens": 16384,
+      "max_tokens": 2048,
+      "max_turns": 30,
+      "max_checks": 3,
+      "timeout_minutes": 45
+    }
+  },
+  "roles": {
+    "planner": "qwen",
+    "worker": "qwen",
+    "verifier": "qwen"
+  },
+  "gates": [
+    {
+      "name": "tests",
+      "run": "./check.sh",
+      "timeout_minutes": 10
+    }
+  ],
+  "max_attempts": 2,
+  "parallel": 1,
+  "max_rounds": 1,
+  "factory": {
+    "wip": 1,
+    "lessons": true,
+    "stages": [
+      {
+        "name": "build",
+        "kind": "relay",
+        "agent": "qwen"
+      },
+      {
+        "name": "review",
+        "kind": "agent",
+        "agent": "qwen",
+        "pass": "verdict",
+        "on_fail": "build",
+        "max_rework": 1
+      },
+      {
+        "name": "qa",
+        "kind": "gate",
+        "run": "./check.sh",
+        "on_fail": "build",
+        "max_rework": 1
+      }
+    ]
+  }
+}
