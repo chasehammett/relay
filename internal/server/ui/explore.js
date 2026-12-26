@@ -26,8 +26,8 @@ Object.assign(X, {
 });
 
 // ---------- theme ----------
-const THEMES = { obsidian: "Obsidian (violet)", amber: "Amber" };
-function theme() { try { return localStorage.getItem("relay-theme") || "obsidian"; } catch (_) { return "obsidian"; } }
+const THEMES = { void: "Void", eclipse: "Eclipse (true black)", abyss: "Abyss (teal)", daylight: "Daylight", obsidian: "Obsidian (grey)", amber: "Amber" };
+function theme() { try { return localStorage.getItem("relay-theme") || "void"; } catch (_) { return "void"; } }
 function setTheme(t) {
   try { localStorage.setItem("relay-theme", t); } catch (_) { /* per-viewer convenience only */ }
   document.documentElement.dataset.theme = t;
@@ -600,6 +600,16 @@ class GraphView {
     this.col = {}; for (const [g, [, c]] of Object.entries(GROUPS)) this.col[g] = v(c);
     this.ink = v("--ink"); this.muted = v("--muted"); this.line = v("--line2"); this.accent = v("--accent"); this.bad = v("--bad"); this.bg = v("--bg");
   }
+  // halo is a soft disc in one colour, drawn once and reused for every node.
+  halo(color) {
+    this.halos = this.halos || {};
+    if (this.halos[color]) return this.halos[color];
+    const c = document.createElement("canvas"); c.width = c.height = 96;
+    const x = c.getContext("2d"), g = x.createRadialGradient(48, 48, 8, 48, 48, 48);
+    g.addColorStop(0, color); g.addColorStop(0.35, color + "55"); g.addColorStop(1, color + "00");
+    x.fillStyle = g; x.fillRect(0, 0, 96, 96);
+    return (this.halos[color] = c);
+  }
   forces(f) { Object.assign(this.f, { link: f.link, repel: f.repel, center: f.center, labels: f.labels }); this.alpha = Math.max(this.alpha, 0.5); }
   positions() { const p = {}; for (const n of this.nodes) p[n.id] = { x: n.x, y: n.y }; return p; }
   stop() { this.dead = true; cancelAnimationFrame(this.raf); if (this.ro) this.ro.disconnect(); }
@@ -692,15 +702,20 @@ class GraphView {
     }
     ctx.setLineDash([]);
     for (const n of this.nodes) {
-      ctx.globalAlpha = lit(n) ? 1 : 0.18;
       ctx.fillStyle = this.col[n.group] || this.muted;
+      if (n.group !== "ghost") { // a glow, so linked notes read as stars
+        const g = this.radius(n) * 3.2;
+        ctx.globalAlpha = lit(n) ? (n === hv ? 0.85 : 0.45) : 0.06;
+        ctx.drawImage(this.halo(ctx.fillStyle), n.x - g, n.y - g, g * 2, g * 2);
+      }
+      ctx.globalAlpha = lit(n) ? 1 : 0.18;
       ctx.beginPath(); ctx.arc(n.x, n.y, this.radius(n), 0, Math.PI * 2); ctx.fill();
       if (n.group === "ghost") { ctx.strokeStyle = this.muted; ctx.lineWidth = 1 / k; ctx.stroke(); }
       if (n === hv || n.id === this.o.focus) { ctx.strokeStyle = this.accent; ctx.lineWidth = 2 / k; ctx.stroke(); }
       if (n.meta === "running") { ctx.strokeStyle = this.col.item; ctx.globalAlpha = 0.4 + 0.4 * Math.sin(Date.now() / 250); ctx.lineWidth = 3 / k; ctx.beginPath(); ctx.arc(n.x, n.y, this.radius(n) + 4, 0, Math.PI * 2); ctx.stroke(); }
     }
     const showAll = k >= this.f.labels;
-    ctx.font = `${12 / Math.max(k, 0.6)}px Inter, system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "top";
+    ctx.font = `${12 / Math.max(k, 0.6)}px "Mona Sans", Inter, system-ui, sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "top";
     for (const n of this.nodes) {
       const big = n.deg >= 6 || n.group === "stage";
       if (!(n === hv || (hv && near.has(n.id)) || showAll || (big && k > this.f.labels * 0.55) || n.id === this.o.focus)) continue;
@@ -778,16 +793,19 @@ function fuzzy(q, text) {
   }
   return i === q.length ? score - text.length * 0.02 : 0;
 }
-// palette opens the command palette, or the quick switcher over files.
+// palette opens the command palette, the theme picker, or the quick switcher
+// over files.
 async function palette(mode) {
   const box = $("#palette");
   let items = [];
   if (mode === "files") {
     try { await Promise.all([loadTree("vault"), loadTree("repo")]); } catch (_) { /* show what loaded */ }
     for (const r of ["vault", "repo"]) for (const p of (X.files[r] || { files: [] }).files) items.push({ name: p, hint: r, run: () => openFile(r, p) });
+  } else if (mode === "themes") {
+    items = Object.entries(THEMES).map(([t, label]) => ({ name: label, hint: t === theme() ? "current" : "", run: () => setTheme(t) }));
   } else items = commands();
   let sel = 0, shown = [];
-  const input = h("input", { placeholder: mode === "files" ? "Find a file…" : "Type a command…" });
+  const input = h("input", { placeholder: mode === "files" ? "Find a file…" : mode === "themes" ? "Pick a theme…" : "Type a command…" });
   const list = h("div", { class: "plist" });
   const draw = () => {
     const q = input.value.trim();

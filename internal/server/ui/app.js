@@ -51,6 +51,7 @@ const ICONS = {
   search: "M11 11m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M21 21l-5-5",
   tag: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01", star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z",
   panel: "M4 4h16v16H4zM9 4v16", panelr: "M4 4h16v16H4zM15 4v16",
+  theme: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 3a13 13 0 0 1 0 18",
   plus: "M12 5v14M5 12h14", x: "M6 6l12 12M18 6L6 18", copy: "M8 8h11v11H8zM5 16V5h11",
 };
 function icon(name, size) {
@@ -157,6 +158,7 @@ function renderShell() {
   $("#nav").replaceChildren(...VIEWS.map(([id, label, ic]) => h("button", { class: "navbtn" + (S.view === id ? " on" : ""), onclick: () => go(id), title: label },
     icon(ic), label, id === "line" && waiting ? h("span", { class: "badge" }, waiting) : null)));
   add($("#nav"), h("button", { class: "navbtn cmdk", onclick: () => palette("commands"), title: "Command palette (⌘K)" }, icon("search"), "⌘K"));
+  add($("#nav"), h("button", { class: "navbtn", onclick: () => palette("themes"), title: "Change the theme" }, icon("theme"), "Theme"));
   const lamp = $("#lamp");
   if (!st) { lamp.replaceChildren(h("div", { class: "bulb" }), S.err ? "offline" : "…"); return; }
   const running = st.items.filter((i) => i.status === "running").length;

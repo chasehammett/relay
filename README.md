@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/relay-lockup.svg">
+  <img src="docs/brand/relay-lockup-light.svg" alt="relay" width="420">
+</picture>
+
 # relay
 
 **Multi-agent orchestration for coding agents, measured against hidden tests.**
