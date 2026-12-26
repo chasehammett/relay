@@ -179,13 +179,14 @@ None of these were caught by the original unit tests. The first two were caught 
 
 | key | default | meaning |
 |---|---|---|
-| `agents.<name>.type` | | `cli`, `bedrock` or `openai` |
+| `agents.<name>.type` | | `cli`, `bedrock`, `openai` or `anthropic` |
 | `command`, `stdin`, `env` | | CLI agent; `./` paths resolve against the config file |
 | `timeout_minutes` | 30 | wall-clock limit on one call, for every agent type |
 | `model_id`, `region`, `profile`, `max_turns`, `max_tokens`, `allow_shell`, `price_*_per_mtok` | | Bedrock agent |
 | `shell_env` | none | extra environment variables `run_command` may see; by default only PATH, HOME, locale, proxy and toolchain variables |
 | `model_id`, `base_url`, `api_key_env`, `provider`, `headers`, plus the tool and price fields | `base_url` defaults to OpenAI; `api_key_env` defaults to `OPENAI_API_KEY` there | OpenAI-compatible agent |
 | `harness`, `context_tokens`, `max_checks` | `relay`, 32768 (128000 Bedrock), 2 | the agent loop for an `openai` agent, the model's window, in-loop check runs; see [HARNESS.md](HARNESS.md) |
+| `model_id`, `base_url`, `api_key_env`, `headers`, `max_tokens`, plus the tool and price fields | `base_url` defaults to Anthropic; `api_key_env` defaults to `ANTHROPIC_API_KEY` there; `max_tokens` 8192 | Anthropic Messages API agent |
 | `max_concurrency` | none | calls to this agent in flight at once, across every role and station |
 | `routing.pool` | `[roles.worker]` | workers to spread tasks across |
 | `routing.rotate_on_retry` | false | each retry goes to the next pool member |
@@ -238,6 +239,14 @@ Before, the Bedrock and OpenAI adapters each had their own tool loop. Now there 
 - **Compaction keeps the structure.** Eliding output in place keeps every call paired with its result, which every provider requires. Summarizing is the second resort, and dropping old exchanges the third.
 - **The in-loop check is advice.** The pipeline runs the gates again after the call, and only that run decides. A harness bug can cost time but can never land bad work.
 - **Other harnesses are CLI agents.** Claude Code and Codex on a local model are CLI agents with generated commands and environment. The model server is unchanged, and cost comes from relay's own prices.
+
+### 22. The line is a graph, and it remembers
+
+Graph engineering, as the term was used through 2026, means designing an agent system's topology as an explicit artifact (agents, deterministic checks, humans as nodes; the allowed transitions as edges) instead of letting one loop decide everything. The factory already was that: stations are nodes and `on_fail` edges are conditional transitions. This release makes it inspectable and adds the two patterns the line lacked:
+- **The graph is checked.** `Lint` in `internal/config/factory_graph.go` finds topologies that run but defeat their purpose, such as a rework loop that skips the build. It is advice, not validation, because each shape can be intended.
+- **Fan-out and fan-in.** A panel is a parallel fan-out to several agents with a quorum as the join. Errors are not votes, so a flaky panelist cannot turn into a pass.
+- **Memory across items.** Lessons are the line's own durable state. Feedback used to reach only the item it was about; now the reasons reach the station for the next item too. They are kept as data and shown in the prompt after the playbook, never written into the playbook, so a bad lesson is visible and drops off the end of the list.
+- **The vault is a projection.** The ICM vault is derived from the store, never read back. It can be wrong only until the next write, and deleting it loses nothing.
 
 ## Known limitations
 

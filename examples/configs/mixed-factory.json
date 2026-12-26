@@ -1,0 +1,28 @@
+{
+  "agents": {
+    "local":       { "type": "openai", "base_url": "http://127.0.0.1:11434/v1", "model_id": "qwen3-coder:30b", "context_tokens": 32768, "max_concurrency": 2 },
+    "claude":      { "type": "anthropic", "model_id": "claude-sonnet-5-5", "max_tokens": 8192,
+                     "price_in_per_mtok": 3.0, "price_out_per_mtok": 15.0 },
+    "gpt":         { "type": "openai", "model_id": "<an OpenAI model id>" },
+    "claude-code": { "type": "cli", "command": ["claude", "-p", "--permission-mode", "acceptEdits", "--output-format", "json", "{prompt}"],
+                     "output": "claude-json", "timeout_minutes": 30 }
+  },
+  "roles": { "planner": "claude", "worker": "local", "escalation": "claude-code", "verifier": "claude" },
+  "gates": [ { "name": "build", "run": "go build ./..." }, { "name": "test", "run": "go test ./..." } ],
+  "max_attempts": 3, "escalation_attempts": 1, "parallel": 2, "max_rounds": 2, "budget_usd": 10,
+  "factory": {
+    "wip": 2,
+    "lessons": true,
+    "playbooks_dir": "~/zstack/skills",
+    "stages": [
+      { "name": "office-hours", "kind": "agent", "agent": "local", "playbook": "zstack:office-hours" },
+      { "name": "spec",         "kind": "agent", "agent": "local", "playbook": "zstack:spec" },
+      { "name": "plan-review",  "kind": "agent", "agent": "claude", "playbook": "zstack:autoplan", "pass": "verdict", "on_fail": "spec" },
+      { "name": "build",        "kind": "relay", "cascade": ["local", "claude-code"] },
+      { "name": "review",       "kind": "agent", "panel": ["claude", "gpt"], "quorum": "all", "playbook": "zstack:interrogate", "on_fail": "build" },
+      { "name": "blast-radius", "kind": "agent", "agent": "claude", "playbook": "zstack:blast-radius", "pass": "verdict", "on_fail": "build" },
+      { "name": "qa",           "kind": "gate", "run": "go test ./...", "on_fail": "build" },
+      { "name": "ship",         "kind": "human" }
+    ]
+  }
+}

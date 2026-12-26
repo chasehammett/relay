@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -516,5 +517,15 @@ func TestAgentCommand(t *testing.T) {
 	}
 	if strings.TrimSpace(stdout.String()) != "Hello now returns hello." {
 		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+func TestFactoryFlagsMayFollowTheID(t *testing.T) {
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	note := fs.String("note", "", "")
+	srv := fs.String("server", "", "")
+	pos := parseInterspersed(fs, []string{"item-1", "-server", "http://h", "-note", "fix it", "--", "-literal"})
+	if *note != "fix it" || *srv != "http://h" || strings.Join(pos, ",") != "item-1,-literal" {
+		t.Fatalf("note %q server %q pos %q", *note, *srv, pos)
 	}
 }

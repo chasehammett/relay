@@ -33,7 +33,7 @@ func (c *Config) validateAgents() error {
 			if a.Output != "" && a.Output != "text" && a.Output != agent.OutputClaudeJSON {
 				return fmt.Errorf("agent %s: output %q is not text or %s", name, a.Output, agent.OutputClaudeJSON)
 			}
-		case "bedrock", "openai":
+		case "bedrock", "openai", "anthropic":
 			if a.ModelID == "" {
 				return fmt.Errorf("agent %s: %s agents need model_id", name, a.Type)
 			}
@@ -41,7 +41,7 @@ func (c *Config) validateAgents() error {
 				return err
 			}
 		default:
-			return fmt.Errorf("agent %s: unknown type %q (want cli, bedrock or openai)", name, a.Type)
+			return fmt.Errorf("agent %s: unknown type %q (want cli, bedrock, openai or anthropic)", name, a.Type)
 		}
 	}
 	return nil

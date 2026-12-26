@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,27 +47,9 @@ func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 		return &agent.CLI{ID: name, Command: s.Command, Stdin: s.Stdin, Env: s.Env, Output: s.Output,
 			Timeout: agentTimeout(s)}, nil
 	case "openai":
-		if h := s.Harness; h != "" && h != HarnessRelay {
-			return externalHarness(name, s)
-		}
-		base := s.BaseURL
-		if base == "" {
-			base = DefaultOpenAIURL
-		}
-		keyEnv := s.APIKeyEnv
-		if keyEnv == "" && base == DefaultOpenAIURL {
-			keyEnv = "OPENAI_API_KEY"
-		}
-		key := ""
-		if keyEnv != "" {
-			if key = os.Getenv(keyEnv); key == "" {
-				return nil, fmt.Errorf("agent %s: environment variable %s is not set", name, keyEnv)
-			}
-		}
-		return &agent.OpenAI{ID: name, BaseURL: base, ModelID: s.ModelID, APIKey: key, ProviderID: s.Provider,
-			Headers: s.Headers, MaxTurns: s.MaxTurns, MaxTokens: int(s.MaxTokens),
-			PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok, AllowShell: s.AllowShell, ShellEnv: s.ShellEnv,
-			ContextTokens: s.ContextTokens, MaxChecks: s.MaxChecks}, nil
+		return buildOpenAI(name, s)
+	case "anthropic":
+		return buildAnthropic(name, s)
 	case "bedrock":
 		client, err := agent.NewBedrockClient(ctx, s.Region, s.Profile)
 		if err != nil {
@@ -77,6 +60,55 @@ func build(ctx context.Context, name string, s AgentSpec) (agent.Agent, error) {
 			AllowShell: s.AllowShell, ShellEnv: s.ShellEnv, ContextTokens: s.ContextTokens, MaxChecks: s.MaxChecks}, nil
 	}
 	return nil, fmt.Errorf("agent %s: unknown type %q", name, s.Type)
+}
+
+// apiKey reads an agent's key from the environment; an empty keyEnv means
+// the server needs none.
+func apiKey(name, keyEnv string) (string, error) {
+	if keyEnv == "" {
+		return "", nil
+	}
+	key := os.Getenv(keyEnv)
+	if key == "" {
+		return "", fmt.Errorf("agent %s: environment variable %s is not set", name, keyEnv)
+	}
+	return key, nil
+}
+
+func buildOpenAI(name string, s AgentSpec) (agent.Agent, error) {
+	if h := s.Harness; h != "" && h != HarnessRelay {
+		return externalHarness(name, s)
+	}
+	base := s.BaseURL
+	if base == "" {
+		base = DefaultOpenAIURL
+	}
+	keyEnv := s.APIKeyEnv
+	if keyEnv == "" && base == DefaultOpenAIURL {
+		keyEnv = "OPENAI_API_KEY"
+	}
+	key, err := apiKey(name, keyEnv)
+	if err != nil {
+		return nil, err
+	}
+	return &agent.OpenAI{ID: name, BaseURL: base, ModelID: s.ModelID, APIKey: key, ProviderID: s.Provider,
+		Headers: s.Headers, MaxTurns: s.MaxTurns, MaxTokens: int(s.MaxTokens),
+		PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok, AllowShell: s.AllowShell, ShellEnv: s.ShellEnv,
+		ContextTokens: s.ContextTokens, MaxChecks: s.MaxChecks}, nil
+}
+
+func buildAnthropic(name string, s AgentSpec) (agent.Agent, error) {
+	keyEnv := s.APIKeyEnv
+	if keyEnv == "" && (s.BaseURL == "" || strings.Contains(s.BaseURL, "anthropic.com")) {
+		keyEnv = "ANTHROPIC_API_KEY"
+	}
+	key, err := apiKey(name, keyEnv)
+	if err != nil {
+		return nil, err
+	}
+	return &agent.Anthropic{ID: name, BaseURL: s.BaseURL, ModelID: s.ModelID, APIKey: key, Headers: s.Headers,
+		MaxTurns: s.MaxTurns, MaxTokens: int(s.MaxTokens), PriceInMTok: s.PriceInPerMTok, PriceOutMTok: s.PriceOutPerMTok,
+		AllowShell: s.AllowShell, ShellEnv: s.ShellEnv, ContextTokens: s.ContextTokens, MaxChecks: s.MaxChecks}, nil
 }
 
 // RoleAgents holds the live agent for each role. Escalation may be nil.

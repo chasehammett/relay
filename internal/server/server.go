@@ -68,6 +68,12 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("POST /api/console", s.startConsole)
 	api.HandleFunc("GET /api/console/{id}", s.getConsole)
 	api.HandleFunc("POST /api/console/{id}/stop", s.stopConsole)
+	api.HandleFunc("GET /api/tree", s.tree)
+	api.HandleFunc("GET /api/file", s.file)
+	api.HandleFunc("GET /api/graph", s.graph)
+	api.HandleFunc("GET /api/lessons", s.lessons)
+	api.HandleFunc("GET /api/search", s.search)
+	api.HandleFunc("GET /api/tags", s.tags)
 	api.HandleFunc("GET /api/hardware", s.hardware)
 	api.HandleFunc("POST /api/setup", s.setup)
 	mux.Handle("/api/", s.auth(api))
@@ -136,6 +142,8 @@ type stateReply struct {
 	Config  string            `json:"config_path"`
 	Kinds   []string          `json:"kinds"`
 	Books   map[string]string `json:"playbooks"` // stage -> resolved source
+	Lint    []string          `json:"lint"`      // blueprint warnings
+	Mermaid string            `json:"mermaid"`
 	Now     time.Time         `json:"now"`
 }
 
@@ -152,7 +160,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, stateReply{Stopped: stopped, Why: why, Items: items, Factory: cfg.Factory, Agents: agentViews(cfg),
-		Roles: cfg.Roles, Stats: factory.Compute(items, names), Config: path, Books: books, Now: time.Now(),
+		Roles: cfg.Roles, Stats: factory.Compute(items, names), Config: path, Books: books, Now: time.Now(), Lint: cfg.Factory.Lint(), Mermaid: cfg.Factory.Mermaid(),
 		Kinds: []string{config.StageAgent, config.StageRelay, config.StageGate, config.StageHuman}})
 }
 

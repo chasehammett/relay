@@ -6,6 +6,7 @@ relay runs a planner, parallel workers and a verifier over any mix of coding age
 - coding CLIs: Claude Code, Codex, OpenCode
 - any model on Amazon Bedrock, including Ergo
 - any OpenAI-compatible API: OpenAI, OpenRouter, Groq, or local Ollama and vLLM
+- the Anthropic Messages API, with an API key straight from Anthropic
 
 It survives agents that fail, and it proves whether the orchestration actually works by grading it on real commits whose tests the agents never see.
 
@@ -93,16 +94,22 @@ relay factory add "Add rate limiting to /login"
 
 - **Blueprint.** The stations live in `relay.json`. Each one is an agent call with a playbook, a full relay build, a shell gate, or a human approval. The default follows zstack's route for large work and reads its playbooks from your zstack checkout. Built-in playbooks fill any gaps.
 - **Per-station models and a cascade.** A cheap model takes each station's first visit. When a later station sends an item back, the rework goes to the next model in the cascade, with the rejection as feedback.
+- **Review panels.** A station can be worked by several agents at once, each in its own checkout, with their verdicts combined by a quorum (all, majority or any). Different models catch different problems; the rework gets every failing reviewer's points.
+- **Lessons.** With `"lessons": true`, every rework records the reviewer's specific points against the station the item went back to. That station reads the recent ones before its next item, so a mistake the line was told about once is not paid for again.
+- **The blueprint is a graph.** `relay factory graph` draws it as Mermaid or Graphviz. `relay factory lint` warns about shapes that run but probably are not what you meant: a station that can fail with nowhere to send the item, a rework loop that skips the build, a line with nothing that writes code.
 - **Flow control.** Each station has a WIP limit. Failed items in a row stop the line (an andon) before they burn through the queue. Any agent can carry a `max_concurrency` limit that matches its server's slots, which keeps a local vLLM or Ollama batch full.
 - **Your own hardware.** `relay setup` writes the vLLM compose file or the Ollama settings. Prompts put each station's fixed text first, so vLLM's prefix cache serves it across items.
-- **Panel.** The panel has five pages:
+- **A vault you can open in Obsidian.** The line writes itself out to `.relay/vault` as an ICM workspace: plain Markdown with properties and `[[wikilinks]]`, a catalog note per folder, stations numbered in order, and each item's documents numbered in the order they were made. A person can browse it in Obsidian's graph view; an agent with no memory of the run can open `AGENTS.md` and walk it.
+- **Panel.** The panel has seven pages:
   - **Line**: the board, with live tool calls on every card and a floor activity feed.
   - **Item**: the history, rendered documents, the diff, and a live log.
   - **Console**: run one agent on one task and watch the harness work, on its own branch.
-  - **Blueprint**: a diagram and an editor.
-  - **Models** and **Stats**: per station, model and harness, including how often a pass was later sent back.
+  - **Files**: the vault and the repository in an Obsidian-style explorer, with tabs, a reading view (properties, callouts, tasks, wikilinks, `![[embeds]]`), hover previews, full-text search with matching lines, a tags pane, bookmarks, an outline, backlinks and a local graph. Only files git shows are served, so an ignored `.env` never leaves the machine.
+  - **Graph**: a force-directed graph of the line (stations, agents, items and the files they changed), of the notes and their links, or of the folder structure.
+  - **Blueprint**: a diagram, the lint, and an editor.
+  - **Models** and **Stats**: per station, model and harness, including how often a pass was later sent back, and the lessons.
 
-  The panel is dark by default and follows your system's light mode. It binds to loopback by default; anywhere else it requires a token. `relay desktop` opens the same panel in a native window.
+  <kbd>⌘K</kbd> opens a command palette, <kbd>⌘O</kbd> a quick switcher over every file and <kbd>⌘⇧F</kbd> search. The panel uses Obsidian's palette by default (the first amber look is a theme in the palette) and follows your system's light mode. It binds to loopback by default; anywhere else it requires a token. `relay desktop` opens the same panel in a native window.
 
 The keyless demo runs the whole line against a scripted open model behind an OpenAI-compatible API, so every station goes through relay's harness: `sh examples/factory-demo/demo.sh`. Details are in [docs/FACTORY.md](docs/FACTORY.md), and the model catalog, with sources, is in [docs/MODELS.md](docs/MODELS.md).
 
@@ -171,6 +178,7 @@ relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Speci
 |---|---|---|
 | `cli` | any headless coding agent (`claude -p`, `codex exec --sandbox workspace-write`, `opencode run --auto`, your own script) | the agent's own login |
 | `bedrock` | any Bedrock Converse model (Ergo, Claude, Nova, Kimi, ...) with relay's sandboxed file and shell tools | AWS credential chain |
+| `anthropic` | the Anthropic Messages API (Claude with an API key), or any server that speaks it, with relay's tools | `ANTHROPIC_API_KEY`, or `api_key_env` |
 | `openai` | any Chat Completions server (OpenAI, OpenRouter, Groq, Together, Ollama, vLLM, ...) with the same tools; `"harness": "claude-code"` or `"codex"` drives the same model with that CLI instead | read from an environment variable, never from the file |
 
 ```jsonc
@@ -181,7 +189,7 @@ relay spec -c relay.json > relay.agentspec.json        # Oracle Open Agent Speci
 }
 ```
 
-Ready-made setups are in [`examples/configs/`](examples/configs): mixed CLI and Bedrock (`multi-model.json`), hosted OpenAI-compatible APIs (`openai-compatible.json`), and fully local through Ollama (`local-only.json`). To compare models head to head on your own tasks, run one config per model:
+Ready-made setups are in [`examples/configs/`](examples/configs): mixed CLI and Bedrock (`multi-model.json`), hosted OpenAI-compatible APIs (`openai-compatible.json`), fully local through Ollama (`local-only.json`), and a factory that mixes a local model, Claude through the Anthropic API and GPT in one line (`mixed-factory.json`). To compare models head to head on your own tasks, run one config per model:
 
 ```sh
 relay eval -tasks tasks.jsonl -solver relay:ergo.json -solver relay:kimi.json -solver relay:gpt.json
@@ -227,7 +235,7 @@ When a config has a pool or routes, `-ablate` adds `-single-worker`, `-no-rotati
 ```
 cmd/relay/              CLI: one file per command (run, resume, doctor, view, pr, mcp, eval, tune, ...)
 internal/pipeline/      the orchestrator: planner, workers, verifier, resilience, tracing
-internal/agent/         Agent interface; relay's harness (loop, tools, repair, context); CLI, Bedrock and OpenAI-compatible adapters
+internal/agent/         Agent interface; relay's harness (loop, tools, repair, context); CLI, Bedrock, OpenAI-compatible and Anthropic adapters
 internal/eval/          evaluation harness: mining, grading, solvers, chaos, statistics, report
 internal/workspace/     git worktrees and the integration branch
 internal/gates/         build/test/lint runner
@@ -240,9 +248,10 @@ internal/view/          trace + ledger + report into the HTML run timeline
 internal/github/        GitHub REST client and pull request body for `relay pr`
 internal/tune/          routing advice from solo baselines
 internal/redact/        masks secret values before anything is written or sent
-internal/factory/       the software factory: work items, blueprint stations, foreman, playbooks, stats
+internal/factory/       the software factory: work items, stations, panels, lessons, the vault, foreman, playbooks, stats
 internal/models/        hardware detection, the open-weight model catalog, vLLM and Ollama setup
-internal/server/        the control panel: JSON API and the embedded web UI (ui/)
+internal/server/        the control panel: JSON API, explorer and graphs, and the embedded web UI (ui/)
+internal/notes/         reads Markdown the way Obsidian does: properties, tags, wikilinks, link resolution
 docs/                   learn/ (start here), DESIGN.md, HARNESS.md, FACTORY.md, MODELS.md, EVALUATION.md, RESILIENCE.md, FINDINGS.md
 examples/               keyless demos (script-agents, eval-demo, factory-demo, fakemodel), configs, a GitHub Actions workflow
 scripts/                benchmark.sh, recorded-run.sh, validate_agentspec.py, check_docs.py
@@ -270,7 +279,7 @@ There are 187 tests, all run under the race detector. Coverage is 55–98% per i
 - **Chaos tests:** take down each role on purpose.
 - **OpenAI adapter and GitHub client:** tested against fake servers that speak the real wire formats.
 - **Harness:** eight open-model failure modes over HTTP (all pass; relay 0.1 passed one), repair rules, compaction that never sends a turn over the window, and checks inside the loop. `relay agent` is tested on the built binary.
-- **Factory:** the whole line, rework through the cascade, the andon, WIP limits, cancellation and crash recovery, on real git repositories, with the real pipeline as a station. The panel's API is tested over HTTP, including token checks and config edits that must validate before they write.
+- **Factory:** the whole line, rework through the cascade, the andon, WIP limits, cancellation and crash recovery, on real git repositories, with the real pipeline as a station. Panels under each quorum, a panelist that errors, lessons reaching the next item, and a vault whose every wikilink resolves. The panel's API is tested over HTTP, including token checks, config edits that must validate before they write, and an explorer that will not serve an ignored `.env`, a path with `../` or a symlink out of the checkout.
 - **MCP server:** tested in memory and over stdio against the built binary, with the official Go SDK client.
 - **Interruption and crashes:** a binary test sends Ctrl-C mid-run and resumes; another simulates a kill between a merge and its checkpoint and checks the task is not applied twice.
 - **State machine:** every pipeline test fails on an illegal run or task state transition.

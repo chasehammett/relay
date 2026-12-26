@@ -15,7 +15,7 @@ import (
 )
 
 type AgentSpec struct {
-	Type string `json:"type"` // "cli", "bedrock" or "openai"
+	Type string `json:"type"` // "cli", "bedrock", "openai" or "anthropic"
 
 	// cli
 	Command        []string `json:"command,omitempty"`

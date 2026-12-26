@@ -46,6 +46,11 @@ const ICONS = {
   blueprint: "M4 6h5v5H4zM15 6h5v5h-5zM9.5 17h5v5h-5zM6.5 11v3h11v-3M12 14v3",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
   stats: "M4 20V10M10 20V4M16 20v-7M22 20H2",
+  files: "M4 4h6l2 2h8v14H4zM4 9h16",
+  graph: "M6 6m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M18 8m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M10 18m-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M8.3 7l7.3.8M7 8.3l2.2 7.4M16.4 10l-4.6 6",
+  search: "M11 11m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M21 21l-5-5",
+  tag: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01", star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z",
+  panel: "M4 4h16v16H4zM9 4v16", panelr: "M4 4h16v16H4zM15 4v16",
   plus: "M12 5v14M5 12h14", x: "M6 6l12 12M18 6L6 18", copy: "M8 8h11v11H8zM5 16V5h11",
 };
 function icon(name, size) {
@@ -129,21 +134,29 @@ function onEvent(e) {
     later(function cons() { loadConsoles(); if (S.con === e.item) loadConsole(e.item); }, 120);
     return;
   }
+  if (["stage", "status", "created", "lesson"].includes(e.kind)) { delete X.files.vault; delete X.notes.vault; if (X.graph.kind === "line") X.graph.stale = true; }
   later(function ref() { refresh(); if (S.open) loadItem(S.open, true); }, 150);
 }
 
 // ---------- shell ----------
 const VIEWS = [
-  ["line", "Line", "line"], ["console", "Console", "console"], ["blueprint", "Blueprint", "blueprint"],
-  ["models", "Models", "models"], ["stats", "Stats", "stats"],
+  ["line", "Line", "line"], ["console", "Console", "console"], ["files", "Files", "files"], ["graph", "Graph", "graph"],
+  ["blueprint", "Blueprint", "blueprint"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
 ];
-function go(v) { S.view = v; if (v !== "blueprint") S.draft = null; if (v === "console") loadConsoles(); $("#view").dataset.view = ""; render(); }
+function go(v) {
+  if (S.view === "graph" && v !== "graph" && X.graph.view) { X.graph.positions = X.graph.view.positions(); X.graph.view.stop(); X.graph.view = null; }
+  if (v !== "files" && X.local) { X.local.stop(); X.local = null; }
+  S.view = v; if (v !== "blueprint") S.draft = null; if (v === "console") loadConsoles();
+  if (v === "stats") loadLessons();
+  $("#view").dataset.view = ""; render();
+}
 
 function renderShell() {
   const st = S.state;
   const waiting = st ? st.items.filter((i) => i.status === "waiting").length : 0;
   $("#nav").replaceChildren(...VIEWS.map(([id, label, ic]) => h("button", { class: "navbtn" + (S.view === id ? " on" : ""), onclick: () => go(id), title: label },
     icon(ic), label, id === "line" && waiting ? h("span", { class: "badge" }, waiting) : null)));
+  add($("#nav"), h("button", { class: "navbtn cmdk", onclick: () => palette("commands"), title: "Command palette (⌘K)" }, icon("search"), "⌘K"));
   const lamp = $("#lamp");
   if (!st) { lamp.replaceChildren(h("div", { class: "bulb" }), S.err ? "offline" : "…"); return; }
   const running = st.items.filter((i) => i.status === "running").length;
@@ -166,6 +179,7 @@ function render() {
   const v = $("#view");
   if (!S.state) { bar("relay"); v.replaceChildren(h("p", { class: "muted" }, S.err ? "Cannot reach relay: " + S.err : "Loading…")); return; }
   if (S.view === "blueprint" && v.dataset.view === "blueprint" && S.draft) return; // keep a form being typed
+  if ((S.view === "graph" || S.view === "files") && v.dataset.view === S.view) return; // these refresh on their own
   if (S.view === "models" && v.dataset.view === "models" && v.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") return;
   if (S.view === "console" && v.dataset.view === "console" && v.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") { paintConsoleRight(); return; }
   paint();
@@ -173,7 +187,7 @@ function render() {
 function paint() {
   const v = $("#view");
   v.dataset.view = S.view;
-  const views = { line: viewLine, console: viewConsole, blueprint: viewBlueprint, models: viewModels, stats: viewStats };
+  const views = { line: viewLine, console: viewConsole, files: viewFiles, graph: viewGraph, blueprint: viewBlueprint, models: viewModels, stats: viewStats };
   const keep = v.scrollTop;
   v.replaceChildren(views[S.view]());
   v.scrollTop = keep;
@@ -181,6 +195,7 @@ function paint() {
 
 // ---------- line ----------
 function who(stage) {
+  if ((stage.panel || []).length) return "panel: " + stage.panel.join(", ") + " (" + (stage.quorum || "all") + ")";
   const list = [stage.agent, ...(stage.cascade || [])].filter(Boolean);
   if (stage.kind === "relay" && !list.length) return "roles.worker";
   if (stage.kind === "gate") return "$ " + stage.run;
@@ -363,7 +378,7 @@ function drawItem() {
         h("span", {}, "From"), h("code", {}, (it.base || "").slice(0, 12)),
         it.branch ? [h("span", {}, "Code on"), h("code", {}, it.branch)] : null,
         it.description ? [h("span", {}, "Brief"), h("span", { style: "white-space: pre-wrap" }, it.description)] : null),
-      acts.length ? h("div", { class: "chips", style: "margin-top: 10px" }, acts) : null,
+      h("div", { class: "chips", style: "margin-top: 10px" }, acts, h("button", { class: "ghost", title: "This item's notes in .relay/vault", onclick: () => { closeDrawer(); openFile("vault", `items/${it.id}/${it.id}.md`); } }, "Open in vault")),
       h("div", { class: "tabs" }, tab("timeline", "Timeline", (it.history || []).length), tab("docs", "Documents", (it.files || []).length), tab("diff", "Diff"), tab("live", "Live"))),
     h("div", { class: "dbody" }, body));
   d.hidden = false;
@@ -394,59 +409,102 @@ function liveView(lines) {
 }
 
 // ---------- markdown (a small, safe subset: everything becomes text nodes) ----------
-function inline(text) {
+function inline(text, ctx) {
   const out = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|VERDICT:\s*(?:PASS|FAIL))/g;
+  const re = /(`[^`]+`|\[\[[^\]\n]+\]\]|\[[^\]\n]+\]\([^)\s]+\)|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|~~[^~]+~~|==[^=]+==|VERDICT:\s*(?:PASS|FAIL)|(?:^|(?<=\s))#[A-Za-z][\w/-]*)/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const t = m[0];
     if (t.startsWith("`")) out.push(h("code", {}, t.slice(1, -1)));
-    else if (t.startsWith("**")) out.push(h("strong", {}, t.slice(2, -2)));
+    else if (t.startsWith("[[")) out.push(wikilink(t.slice(2, -2), ctx));
+    else if (t.startsWith("[")) out.push(mdlink(t, ctx));
+    else if (t.startsWith("**")) out.push(h("strong", {}, inline(t.slice(2, -2), ctx)));
+    else if (t.startsWith("~~")) out.push(h("del", {}, t.slice(2, -2)));
+    else if (t.startsWith("==")) out.push(h("mark", {}, t.slice(2, -2)));
     else if (t.startsWith("VERDICT")) out.push(h("span", { class: "verdict " + (/PASS/.test(t) ? "pass" : "fail") }, t));
+    else if (t.startsWith("#")) out.push(h("span", { class: "ptag" }, t));
     else out.push(h("em", {}, t.slice(1, -1)));
     last = m.index + t.length;
   }
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
-function markdown(src) {
+// wikilink renders [[target|alias]]; it opens in Files when it resolves.
+function wikilink(raw, ctx) {
+  const [target, alias] = raw.replace(/\\$/, "").split(/\\?\|/);
+  const label = (alias || target.split("#")[0].split("/").pop()).trim();
+  if (!ctx || !ctx.root) return h("span", { class: "wl" }, label);
+  const to = resolveLink(ctx.root, ctx.from, target.split("#")[0]);
+  return h("a", { class: "wl" + (to ? "" : " unresolved"), href: "#", title: to ? null : target + " (not found)",
+    onmouseenter: (e) => to && hoverPreview(e.currentTarget, ctx.root, to, target.split("#")[1]), onmouseleave: hoverLeave,
+    onclick: (e) => { e.preventDefault(); if (to) openFile(ctx.root, to, { newTab: e.metaKey || e.ctrlKey }); } }, label);
+}
+function mdlink(t, ctx) {
+  const m = /^\[([^\]]*)\]\(([^)\s]+)\)$/.exec(t);
+  const url = m[2];
+  if (/^https?:\/\//.test(url)) return h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, m[1]);
+  if (!ctx || !ctx.root || /^[a-z]+:/i.test(url) || url.startsWith("#")) return h("span", { class: "wl" }, m[1]);
+  const to = resolveLink(ctx.root, ctx.from, decodeURIComponent(url.split("#")[0]));
+  return h("a", { class: "wl" + (to ? "" : " unresolved"), href: "#", title: to || url, onclick: (e) => { e.preventDefault(); if (to) openFile(ctx.root, to); } }, m[1]);
+}
+const CALLOUT = { note: "ℹ", info: "ℹ", tip: "✦", warning: "⚠", caution: "⚠", danger: "⛔", error: "⛔", bug: "🐞", success: "✓", check: "✓", question: "?", quote: "❝", example: "▸", todo: "☐", abstract: "≡", summary: "≡" };
+function markdown(src, ctx) {
   const root = h("div", { class: "md" });
+  const inl = (t) => inline(t, ctx);
   let note = null;
   src = src.replace(/<!--\s*playbook:\s*(.*?)\s*-->/g, (_, p) => { note = p; return ""; });
   const lines = src.split("\n");
   let list = null, para = [];
-  const flush = () => { if (para.length) { add(root, h("p", {}, inline(para.join(" ")))); para = []; } list = null; };
+  const flush = () => { if (para.length) { add(root, h("p", {}, inl(para.join(" ")))); para = []; } list = null; };
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     if (/^```/.test(l)) {
       flush();
       const code = [];
+      const lang = l.slice(3).trim();
       for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
-      add(root, h("pre", {}, h("code", {}, code.join("\n"))));
+      add(root, h("pre", { "data-lang": lang || null }, lang ? h("span", { class: "lang" }, lang) : null, h("code", {}, code.join("\n"))));
       continue;
     }
     let m;
+    if ((m = l.match(/^\s*!\[\[([^\]\n]+)\]\]\s*$/)) && ctx && ctx.root && typeof embedBlock === "function") { flush(); add(root, embedBlock(m[1], ctx)); continue; }
     if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
       flush();
-      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim());
       const head = cells(l), body = [];
       for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) body.push(cells(lines[i]));
       i--;
-      add(root, h("table", { class: "t" }, h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, inline(c))))),
-        h("tbody", {}, body.map((r) => h("tr", {}, r.map((c) => h("td", {}, inline(c))))))));
+      add(root, h("table", { class: "t" }, h("thead", {}, h("tr", {}, head.map((c) => h("th", {}, inl(c))))),
+        h("tbody", {}, body.map((r) => h("tr", {}, r.map((c) => h("td", {}, inl(c))))))));
       continue;
     }
-    if ((m = l.match(/^(#{1,4})\s+(.*)/))) { flush(); add(root, h("h" + m[1].length, {}, inline(m[2]))); continue; }
-    if ((m = l.match(/^\s*([-*]|\d+\.)\s+(.*)/))) {
-      if (para.length) { add(root, h("p", {}, inline(para.join(" ")))); para = []; }
-      const tag = /\d/.test(m[1]) ? "ol" : "ul";
+    if ((m = l.match(/^(#{1,6})\s+(.*)/))) { flush(); add(root, h("h" + Math.min(m[1].length, 4), {}, inl(m[2]))); continue; }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)) { flush(); add(root, h("hr")); continue; }
+    if ((m = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)/))) {
+      if (para.length) { add(root, h("p", {}, inl(para.join(" ")))); para = []; }
+      const tag = /\d/.test(m[2]) ? "ol" : "ul";
       if (!list || list.tagName.toLowerCase() !== tag) { list = h(tag, {}); add(root, list); }
-      add(list, h("li", {}, inline(m[2])));
+      const task = m[3].match(/^\[([ xX])\]\s+(.*)/);
+      const li = task ? h("li", { class: "task" + (task[1] !== " " ? " done" : "") }, h("span", { class: "box" }, task[1] !== " " ? "✓" : ""), inl(task[2])) : h("li", {}, inl(m[3]));
+      if (m[1].length >= 2) li.classList.add("sub");
+      add(list, li);
       continue;
     }
-    if ((m = l.match(/^>\s?(.*)/))) { flush(); add(root, h("blockquote", {}, inline(m[1]))); continue; }
+    if ((m = l.match(/^>\s?(.*)/))) {
+      flush();
+      const quote = [m[1]];
+      while (i + 1 < lines.length && /^>/.test(lines[i + 1])) quote.push(lines[++i].replace(/^>\s?/, ""));
+      const c = quote[0].match(/^\[!(\w+)\][+-]?\s*(.*)/);
+      if (c) {
+        const kind = c[1].toLowerCase();
+        add(root, h("div", { class: "callout c-" + kind }, h("div", { class: "ctitle" }, h("span", { class: "cicon" }, CALLOUT[kind] || "ℹ"), c[2] || kind[0].toUpperCase() + kind.slice(1)),
+          quote.length > 1 ? markdown(quote.slice(1).join("\n"), ctx) : null));
+      } else add(root, h("blockquote", {}, markdown(quote.join("\n"), ctx)));
+      continue;
+    }
     if (!l.trim()) { flush(); continue; }
+    if (list && /^\s{2,}\S/.test(l) && list.lastChild) { add(list.lastChild, " ", inl(l.trim())); continue; }
     if (list) list = null;
     para.push(l.trim());
   }
@@ -628,6 +686,7 @@ function viewBlueprint() {
     } catch (e) { errBox.textContent = e.message; }
   };
   bar("Blueprint", "The stations every work item walks through, in order.",
+    h("button", { class: "ghost", title: "Copy the saved blueprint as a Mermaid flowchart", onclick: () => navigator.clipboard.writeText(st.mermaid).then(() => toast("Mermaid copied")) }, "Copy Mermaid"),
     dirty ? h("button", { class: "ghost", onclick: () => { S.draft = null; rerender(); } }, "Discard") : null,
     h("button", { class: "primary", onclick: save, disabled: !dirty }, dirty ? "Save blueprint" : "Saved"));
   const field = (label, input, hint) => h("div", {}, h("label", {}, label), input, hint ? h("div", { class: "hint" }, hint) : null);
@@ -638,14 +697,18 @@ function viewBlueprint() {
   const rows = bp.stages.map((x, i) => {
     const earlier = bp.stages.slice(0, i + 1).map((o) => o.name).filter(Boolean);
     const f = [field("Name", text(x, "name", "review")), field("Kind", select(x, "kind", st.kinds))];
-    if (x.kind === "agent" || x.kind === "relay") {
+    const panel = (x.panel || []).length > 0;
+    if ((x.kind === "agent" && !panel) || x.kind === "relay") {
       f.push(field(x.kind === "relay" ? "Worker" : "Agent", select(x, "agent", agents, x.kind === "relay" ? "roles.worker" : "choose…")));
       f.push(field("Cascade on rework", h("input", { value: (x.cascade || []).join(", "), placeholder: "local-big, claude",
         onchange: (e) => { const v = e.target.value.split(",").map((y) => y.trim()).filter(Boolean); x.cascade = v.length ? v : undefined; rerender(); } }), "each later visit uses the next agent"));
     }
     if (x.kind === "agent") {
       f.push(field("Playbook", text(x, "playbook", "zstack:" + (x.name || "review")), st.playbooks[x.name] ? "now: " + st.playbooks[x.name] : null));
-      f.push(field("Passes when", select(x, "pass", ["output", "verdict"])));
+      if (!panel) f.push(field("Passes when", select(x, "pass", ["output", "verdict"])));
+      f.push(field("Review panel", h("input", { value: (x.panel || []).join(", "), placeholder: "local-big, claude",
+        onchange: (e) => { const v = e.target.value.split(",").map((y) => y.trim()).filter(Boolean); x.panel = v.length ? v : undefined; if (v.length) { x.agent = undefined; x.cascade = undefined; x.pass = "verdict"; } else x.quorum = undefined; rerender(); } }), "several agents vote; replaces agent"));
+      if (panel) f.push(field("Quorum", select(x, "quorum", ["all", "majority", "any"]), "how many must pass"));
     }
     if (x.kind === "gate") f.push(field("Command", text(x, "run", "go test ./..."), "{branch} {base} {item} are filled in"));
     f.push(field("On fail, send back to", select(x, "on_fail", earlier, "fail the item")));
@@ -658,16 +721,20 @@ function viewBlueprint() {
         h("button", { class: "small danger", onclick: () => { bp.stages.splice(i, 1); rerender(); }, title: "Remove" }, "✕")));
   });
   return h("div", {},
+    (st.lint || []).length && !dirty ? h("div", { class: "callout c-warning lint" }, h("div", { class: "ctitle" }, h("span", { class: "cicon" }, "⚠"), `Blueprint check: ${st.lint.length} warning${st.lint.length > 1 ? "s" : ""}`),
+      h("ul", {}, st.lint.map((w) => h("li", {}, w)))) : null,
     h("div", { class: "panel section" }, errBox, flowDiagram(bp),
       h("div", { class: "chips", style: "margin-top: 8px" }, Object.entries(KIND_COLOR).map(([k]) => h("span", { class: "tag k-" + k }, k)), h("span", { class: "hint", style: "margin:0" }, "dashed arcs: where a failure sends the item back"))),
     h("div", { class: "panel section" }, h("h2", { style: "margin-bottom: 12px" }, "Line"),
       h("div", { class: "grid" },
         field("WIP per station", text(bp, "wip", "2", true), "items a station works on at once"),
         field("Stop the line after", text(bp, "stop_after_failures", "3", true), "failed items in a row (−1: never)"),
-        field("Playbooks folder", text(bp, "playbooks_dir", "~/zstack/skills"), "a zstack checkout; built-ins fill gaps"))),
+        field("Playbooks folder", text(bp, "playbooks_dir", "~/zstack/skills"), "a zstack checkout; built-ins fill gaps"),
+        field("Lessons", h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!bp.lessons, onchange: (e) => { bp.lessons = e.target.checked || undefined; rerender(); } }), "remember why work was sent back"), "stations read recent lessons before they start"))),
     h("div", { class: "panel section" }, h("h2", {}, "Stations"), rows,
       h("div", { class: "chips", style: "margin-top: 12px" },
         h("button", { onclick: () => { bp.stages.push({ name: "review-" + (bp.stages.length + 1), kind: "agent", agent: agents[0], pass: "verdict" }); rerender(); } }, "+ Agent station"),
+        agents.length > 1 ? h("button", { onclick: () => { bp.stages.push({ name: "panel-" + (bp.stages.length + 1), kind: "agent", panel: agents.slice(0, 3), quorum: "majority", pass: "verdict" }); rerender(); } }, "+ Review panel") : null,
         h("button", { onclick: () => { bp.stages.push({ name: "tests", kind: "gate", run: "make test" }); rerender(); } }, "+ Gate"),
         h("button", { onclick: () => { bp.stages.push({ name: "approve", kind: "human" }); rerender(); } }, "+ Human check"),
         h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); rerender(); } }, "+ Relay build"))));
@@ -784,8 +851,19 @@ function viewStats() {
       h("div", { class: "panel section" }, h("h2", { style: "margin-bottom: 10px" }, "Time per visit"), barChart(visited, (r) => r.avg_ns / 1e9, (r) => r.stage, (v) => dur(v * 1e9), "--run")),
       h("div", { class: "panel section" }, h("h2", { style: "margin-bottom: 10px" }, "Visits and rework"), barChart(visited, (r) => r.visits, (r) => r.stage, (v) => v + " visits", "--accent"))) : null,
     h("div", { class: "panel section", style: "margin-top: 18px" }, h("h2", { style: "margin-bottom: 8px" }, "By station"), table(x.stages, false)),
+    lessonsPanel(),
     h("div", { class: "panel section" }, h("h2", {}, "Models and harnesses"),
       h("p", { class: "hint" }, "Same station, different agents. A cheap model that passes often and is rarely sent back earns the first slot of the cascade."), table(x.by_agent, true)));
+}
+
+function loadLessons() { api("GET", "/api/lessons").then((l) => { S.lessons = l; if (S.view === "stats") paint(); }).catch(() => {}); }
+function lessonsPanel() {
+  const l = S.lessons || [];
+  return h("div", { class: "panel section" }, h("div", { class: "lead" }, h("h2", {}, "Lessons"),
+    h("button", { class: "small ghost", onclick: () => openFile("vault", "LESSONS.md") }, "Open LESSONS.md")),
+    !S.state.factory.lessons ? h("p", { class: "hint" }, "Off. Turn on Lessons in the blueprint and every rework records why, for the station it went back to to read next time.") : null,
+    l.length ? h("ol", { class: "lessons" }, l.slice(0, 12).map((x) => h("li", {}, h("div", { class: "lh" }, h("strong", {}, x.from), " → ", h("strong", {}, x.to), h("span", { class: "muted" }, " · " + since(x.time) + " ago · "), h("a", { href: "#", onclick: (e) => { e.preventDefault(); openItem(x.item); } }, x.item)),
+      h("ul", {}, x.points.map((p) => h("li", {}, p)))))) : h("div", { class: "empty" }, "Nothing has been sent back yet."));
 }
 
 // ---------- token ----------
@@ -800,6 +878,11 @@ function askToken() {
   const m = location.hash.match(/token=([^&]+)/);
   if (m) { sessionStorage.setItem("relay-token", decodeURIComponent(m[1])); history.replaceState(null, "", location.pathname); }
   document.addEventListener("keydown", (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && (e.key === "k" || e.key === "K" || e.key === "p" || e.key === "P")) { e.preventDefault(); palette("commands"); return; }
+    if (mod && (e.key === "o" || e.key === "O")) { e.preventDefault(); palette("files"); return; }
+    if (mod && e.shiftKey && (e.key === "f" || e.key === "F")) { e.preventDefault(); openSidePane("search"); return; }
+    if (!$("#palette").hidden) return;
     if (e.key === "Escape") { if (!$("#modal").hidden) { $("#modal").hidden = true; return; } closeDrawer(); return; }
     const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
     if (typing || e.metaKey || e.ctrlKey || e.altKey || !$("#modal").hidden) return;

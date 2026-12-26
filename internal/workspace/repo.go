@@ -404,3 +404,31 @@ func CommitAll(ctx context.Context, dir, message string) (bool, error) {
 	_, err := git(ctx, dir, args...)
 	return err == nil, err
 }
+
+// Files lists the checkout's files the way git sees them: tracked files plus
+// untracked ones that are not ignored, so .env files and build output stay
+// out. Paths use forward slashes.
+func Files(ctx context.Context, root string) ([]string, error) {
+	out, err := git(ctx, root, "ls-files", "-co", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	seen := map[string]bool{}
+	for _, p := range strings.Split(out, "\x00") {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			files = append(files, p)
+		}
+	}
+	return files, nil
+}
+
+// ChangedFiles lists the paths that differ between two commits.
+func ChangedFiles(ctx context.Context, root, a, b string) ([]string, error) {
+	out, err := git(ctx, root, "diff", "--name-only", a+".."+b)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}

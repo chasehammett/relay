@@ -1,6 +1,6 @@
 # The harness
 
-A harness is the loop that turns a model into a coding agent. It sends the task and the tools, runs each tool call the model makes, returns the results, and repeats until the model says it is done. Claude Code and Codex are harnesses. relay has its own, in `internal/agent/`. Every `openai` agent (OpenAI-compatible servers, including vLLM and Ollama) and every `bedrock` agent runs through it. Each adapter only translates one model turn to its API: `turn` in `openai.go` and in `bedrock_tools.go`. The loop is `run` in `harness.go`, and it is the same for every provider.
+A harness is the loop that turns a model into a coding agent. It sends the task and the tools, runs each tool call the model makes, returns the results, and repeats until the model says it is done. Claude Code and Codex are harnesses. relay has its own, in `internal/agent/`. Every `openai` agent (OpenAI-compatible servers, including vLLM and Ollama), every `anthropic` agent (the Messages API) and every `bedrock` agent runs through it. Each adapter only translates one model turn to its API: `turn` in `openai.go`, `anthropic.go` and `bedrock_tools.go`. The loop is `run` in `harness.go`, and it is the same for every provider.
 
 It is built for open-weight models, which make mistakes a frontier model rarely makes. Eight such mistakes are scripted in `TestHarnessScenarios`, played by a fake OpenAI-compatible server:
 
@@ -89,12 +89,28 @@ Hello now returns hello.
 
 That output is from `TestAgentCommand`, which drives the built binary against a scripted model. The panel's **Console** page runs the same harness from the browser on its own branch and streams the same steps; see [FACTORY.md](FACTORY.md#the-control-panel).
 
+## The Anthropic adapter
+
+An `anthropic` agent calls `POST /v1/messages` with `x-api-key` and `anthropic-version: 2023-06-01`, so Claude can sit on any role or station with a key straight from Anthropic:
+
+```json
+"claude": { "type": "anthropic", "model_id": "claude-sonnet-5-5", "price_in_per_mtok": 3, "price_out_per_mtok": 15 }
+```
+
+- The key comes from `ANTHROPIC_API_KEY`, or the variable `api_key_env` names. It is never read from the file.
+- `base_url` points it at any server that speaks the Messages API instead; a trailing `/v1` is fine. No key is required there unless `api_key_env` is set.
+- `max_tokens` is required by the API and defaults to 8192 per reply. A reply cut off at it (`stop_reason: max_tokens`) is continued, like every adapter.
+- Tool results go back as `tool_result` blocks inside user messages, and consecutive messages of one role are merged, because the API requires roles to alternate.
+- HTTP errors are classified like the OpenAI adapter's: 429 and 529 (overloaded) are retried and honour `Retry-After`.
+
+`TestAnthropicMessagesLoop` runs a read, a truncated reply and an edit against a fake Messages API and checks the headers, the alternation and the cost.
+
 ## Settings
 
 | key | default | meaning |
 | --- | --- | --- |
 | `harness` | `relay` | `relay`, `claude-code` or `codex`; the last two need an `openai` agent with `base_url` |
-| `context_tokens` | 32768 (`openai`), 128000 (`bedrock`) | the model's context window |
+| `context_tokens` | 32768 (`openai`), 200000 (`anthropic`), 128000 (`bedrock`) | the model's context window |
 | `max_checks` | 2 | in-loop check runs per worker call; negative turns them off |
 | `max_turns` | 60 | model turns per call |
 

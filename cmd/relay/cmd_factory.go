@@ -133,6 +133,10 @@ const factoryUsage = `relay factory: work items on the line
   relay factory reject <id> -note "what to fix"   send it back
   relay factory retry <id> | cancel <id>
   relay factory run [-until-idle]                 run the line without the panel
+  relay factory graph [-format mermaid|dot]       draw the blueprint as a graph
+  relay factory lint                              warn about blueprint shapes that are probably mistakes
+  relay factory vault                             rewrite .relay/vault, the line as an ICM / Obsidian vault
+  relay factory lessons [-stage name]             what sent work back, which stations read before they start
 
 Common flags: -c relay.json -C dir. While relay serve runs it owns the line;
 pass -server http://127.0.0.1:7070 (or set RELAY_SERVER, and RELAY_TOKEN if
@@ -141,9 +145,9 @@ it needs one) to send these commands to it instead.
 
 // factoryArgs are a factory subcommand's parsed arguments.
 type factoryArgs struct {
-	sub, desc, note string
-	pos             []string
-	idle            bool
+	sub, desc, note, stage string
+	pos                    []string
+	idle                   bool
 }
 
 // id is the single item id the command needs.
@@ -167,9 +171,14 @@ func cmdFactory(ctx context.Context, args []string) error {
 	fs.StringVar(&a.note, "note", "", "note (approve, reject)")
 	fs.BoolVar(&a.idle, "until-idle", false, "run: stop when nothing is queued or running")
 	srv := fs.String("server", os.Getenv("RELAY_SERVER"), "send the command to a running relay serve")
-	_ = fs.Parse(args[1:])
-	a.pos = fs.Args()
+	format := fs.String("format", "mermaid", "graph: mermaid or dot")
+	fs.StringVar(&a.stage, "stage", "", "lessons: only those for this station")
+	a.pos = parseInterspersed(fs, args[1:])
 
+	switch a.sub {
+	case "graph", "lint":
+		return blueprintCommand(os.Stdout, a.sub, *cfgPath, *format)
+	}
 	if *srv != "" {
 		return remoteFactory(*srv, a)
 	}
@@ -195,6 +204,14 @@ func localFactory(ctx context.Context, f *factory.Foreman, a factoryArgs) error 
 		return nil
 	case "ls", "list":
 		return printItems(os.Stdout, f.Store.List())
+	case "vault":
+		if err := f.WriteVault(); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s (open it in Obsidian, or start at AGENTS.md)\n", f.VaultDir())
+		return nil
+	case "lessons":
+		return printLessons(os.Stdout, f.Store.AllLessons(), a.stage)
 	case "run":
 		if a.idle {
 			err := f.RunUntilIdle(ctx)
@@ -326,6 +343,8 @@ func remoteFactory(base string, a factoryArgs) error {
 		return printItems(os.Stdout, st.Items)
 	case "run":
 		return errors.New("relay serve is already running the line")
+	case "vault", "lessons":
+		return fmt.Errorf("relay serve keeps .relay/vault up to date while it runs; read it there (lessons are in .relay/vault/LESSONS.md)")
 	case "show", "approve", "reject", "retry", "cancel":
 	default:
 		return fmt.Errorf("unknown factory command %q", a.sub)
@@ -419,4 +438,78 @@ func isLoopback(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// blueprintCommand draws or lints the blueprint. It reads only the config,
+// so it works while relay serve owns the line.
+func blueprintCommand(w io.Writer, sub, cfgPath, format string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Factory == nil {
+		return fmt.Errorf("%s has no factory blueprint", cfgPath)
+	}
+	if sub == "lint" {
+		warns := cfg.Factory.Lint()
+		if len(warns) == 0 {
+			fmt.Fprintln(w, "blueprint ok: no warnings")
+			return nil
+		}
+		for _, l := range warns {
+			fmt.Fprintln(w, "warning: "+l)
+		}
+		return fmt.Errorf("%d blueprint warning(s)", len(warns))
+	}
+	switch format {
+	case "mermaid":
+		fmt.Fprint(w, cfg.Factory.Mermaid())
+	case "dot":
+		fmt.Fprint(w, cfg.Factory.DOT())
+	default:
+		return fmt.Errorf("unknown -format %q (want mermaid or dot)", format)
+	}
+	return nil
+}
+
+func printLessons(w io.Writer, all []factory.Lesson, stage string) error {
+	n := 0
+	for i := len(all) - 1; i >= 0; i-- {
+		l := all[i]
+		if stage != "" && l.To != stage {
+			continue
+		}
+		n++
+		fmt.Fprintf(w, "%s  %s -> %s  %s\n", l.Time.Format("2006-01-02 15:04"), l.From, l.To, l.Item)
+		for _, p := range l.Points {
+			fmt.Fprintf(w, "    - %s\n", p)
+		}
+	}
+	if n == 0 {
+		fmt.Fprintln(w, "no lessons yet (set \"lessons\": true in the factory block to record them)")
+	}
+	return nil
+}
+
+// parseInterspersed parses flags wherever they appear, so
+// "relay factory approve <id> -server URL" works as well as the flags-first
+// order the flag package expects. A lone "--" ends flag parsing.
+func parseInterspersed(fs *flag.FlagSet, args []string) []string {
+	var tail []string
+	for i, a := range args {
+		if a == "--" {
+			args, tail = args[:i], args[i+1:]
+			break
+		}
+	}
+	var pos []string
+	for {
+		_ = fs.Parse(args)
+		rest := fs.Args()
+		if len(rest) == 0 {
+			return append(pos, tail...)
+		}
+		pos = append(pos, rest[0])
+		args = rest[1:]
+	}
 }

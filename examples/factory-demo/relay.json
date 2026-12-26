@@ -14,7 +14,7 @@
       { "name": "approve-plan", "kind": "human", "on_fail": "spec" },
       { "name": "build",        "kind": "relay", "cascade": ["local-small", "local-big"] },
       { "name": "review",       "kind": "agent", "agent": "local-big", "playbook": "zstack:review", "pass": "verdict", "on_fail": "build" },
-      { "name": "qa",           "kind": "gate", "run": "ls features-*.md" },
+      { "name": "qa",           "kind": "gate", "run": "ls features-*.md", "on_fail": "build" },
       { "name": "ship",         "kind": "human" }
     ]
   }

@@ -82,6 +82,51 @@ Failed items in a row count toward the andon (`stop_after_failures`, default 3).
 | `max_rework` | How many times `on_fail` may be taken. Default 2 |
 | `wip` | Items this station works on at once. Overrides the line's `wip` (default 2) |
 | `run`, `timeout_minutes` | Gate command and its limit (default 30) |
+| `panel`, `quorum` | Several agents work the station at once and vote; see below |
+| `lessons` (line) | Record why work was sent back and show the station the recent reasons; see below |
+
+### Review panels
+
+A panel runs one station with several agents at once, each in its own checkout of the item's code, and combines their verdicts:
+
+```json
+{ "name": "review", "kind": "agent", "panel": ["local-big", "claude", "gpt"], "quorum": "majority",
+  "playbook": "zstack:interrogate", "on_fail": "build" }
+```
+
+- `quorum` is `all` (the default: every panelist must pass), `majority`, or `any`.
+- A panel always judges by verdict, and replaces `agent` and `cascade`.
+- The station's document holds every review and the tally; the rework gets every failing reviewer's points as feedback.
+- A panelist that errors does not vote. With quorum `all`, an error makes the visit an error, so the station is retried instead of passing on fewer reviews than you asked for (`TestPanelErrorIsRetriedNotPassed`).
+- The cost is every panelist's, and the Stats page shows the panel as one row with harness `panel`.
+
+This is pstack's arena and interrogate idea as a station: different models catch different real bugs, and the line keeps every verified finding instead of one reviewer's list.
+
+### Lessons
+
+With `"lessons": true` on the factory, every rework records the failing station's specific points (its list items, or its first sentence) against the station the item went back to. The next time that station starts any item, its prompt lists the recent points under "Lessons from earlier rework on this line", after the playbook so the prompt's start stays the same for prefix caching. Relay stations get them in the build goal.
+
+Lessons are kept in `.relay/factory/lessons.jsonl` (the last 500), listed newest first by `relay factory lessons [-stage build]`, shown on the Stats page, and mirrored to `LESSONS.md` in the vault. It is astack's compound step done by the line itself: a mistake the line was told about once should not cost a rework on the next item. `TestLessonsReachTheNextItem` checks that a review's points reach the second item's build.
+
+### The blueprint as a graph
+
+Stations are nodes; the line's order gives the forward edges and `on_fail` the rework edges back.
+
+```sh
+relay factory graph               # Mermaid flowchart
+relay factory graph -format dot   # Graphviz
+relay factory lint                # exits non-zero on warnings, so it can gate CI
+```
+
+`lint` warns about shapes that run but are probably not what you meant:
+- a station that can fail (a gate, a verdict, a panel) with no `on_fail`, so one failure fails the item;
+- a station after the build whose rework goes back past no build, so the same code is judged again (reworking documents before the build is fine);
+- `on_fail` on a station whose pass rule is `output`, which never fails;
+- a gate first on the line, which checks the starting commit;
+- no relay station at all, so nothing writes code;
+- quorum `any`, which lets one lenient reviewer overrule the rest.
+
+The Blueprint page shows the same warnings above the diagram. Every example config is lint-clean (`TestExampleConfigsAreValid`).
 
 ![Editing the blueprint](img/factory-blueprint.png)
 
@@ -92,7 +137,27 @@ Failed items in a row count toward the andon (`stop_after_failures`, default 3).
 - the repository's `.claude/skills` and `.agents/skills`
 - the same two folders in your home directory
 
-Those are the places zstack installs its skills. The pstack skills in a zstack checkout (`interrogate`, `tdd`, `architect`, ...) resolve from `playbooks_dir`. The gstack stage skills (`office-hours`, `review`, `qa`, `ship`) resolve once zstack's installer has set up gstack. Where nothing is found, relay uses its own short built-in playbook for that station. The panel shows which source each station resolved to, so a missing skill shows up there and does not fail silently.
+Those are the places zstack installs its skills. The pstack skills in a zstack checkout (`interrogate`, `tdd`, `architect`, ...) resolve from `playbooks_dir`. The gstack stage skills (`office-hours`, `review`, `qa`, `ship`) resolve once zstack's installer has set up gstack. Where nothing is found, relay uses its own short built-in playbook for that station. Besides the zstack stage order, the built-ins include three pstack and astack skills that suit a line: `blast-radius` (what the change breaks beyond the diff, and the one fact it is safe because of), `interrogate` (adversarial review where only demonstrated findings count; best as a panel), and `compound` (the durable lesson after the work). The panel shows which source each station resolved to, so a missing skill shows up there and does not fail silently.
+
+## The vault: the line as an ICM workspace
+
+The line writes itself out to `.relay/vault/` as plain Markdown, following ICM (Interpretable Context Methodology, "folder structure as agent architecture", Van Clief and McDermott, arXiv:2603.16021): numbered folders carry order, each folder has a small catalog note that points down, and the root `AGENTS.md` is the entry point.
+
+```
+.relay/vault/
+  AGENTS.md                 the entry: what this is and how to walk it
+  LESSONS.md                why work was sent back, newest first
+  line/line.md              catalog: the stations in order, the Mermaid diagram, lint warnings
+  line/03-review.md         one note per station: kind, who works it, where pass and fail go
+  agents/agent-claude.md    one note per agent: model, harness, the stations it works
+  items/items.md            catalog: every item, status, station, cost
+  items/<id>/<id>.md        the item: properties, where it is, feedback, its sequence
+  items/<id>/03-review-1.md one note per visit, numbered in the order they ran, with the document
+```
+
+Every note has YAML properties (`tags: [relay/item, status/done]`, `stage`, `cost_usd`, ...) and links with `[[wikilinks]]`, so Obsidian shows it as a graph and can query it. An agent with no memory of the run can do ICM's walk test: open `AGENTS.md`, follow the catalogs, and read any item's documents in order. `TestVaultIsAWalkableWorkspace` checks the shape and that every wikilink resolves.
+
+The vault is a mirror. The store under `.relay/factory/` stays the source of truth; the vault is rewritten as items move (`relay factory vault` rewrites all of it) and is safe to delete. Notes are written atomically and only when they change.
 
 ## Models on your own hardware
 
@@ -129,7 +194,7 @@ relay factory add -d "details" "Add rate limiting"          # from a terminal
 relay factory ls -server http://127.0.0.1:7070              # talk to a running serve
 ```
 
-The panel has five pages. Number keys `1` to `5` switch between them, `N` adds a work item, and `Esc` closes things. The lamp in the sidebar shows whether the line is running, idle or stopped; click it to stop or start the line.
+The panel has seven pages. Number keys `1` to `7` switch between them, `N` adds a work item, `⌘K` (or `Ctrl+K`, `⌘P`) opens the command palette, `⌘O` opens a quick switcher over every file in the vault and the repository, and `Esc` closes things. The lamp in the sidebar shows whether the line is running, idle or stopped; click it to stop or start the line.
 
 - **Line**:
   - Counts across the top: items at work now, items waiting for you, queued, shipped today, done with no rework, and spend.
@@ -143,7 +208,26 @@ The panel has five pages. Number keys `1` to `5` switch between them, `N` adds a
   - the answer
   - the harness stats
   - the committed diff, with the git commands to review and merge it
-- **Blueprint**: a diagram of the line, with the rework paths drawn as arcs, above the editor for stations, agents, cascades, playbooks, rework targets and limits.
+- **Files**: an Obsidian-style explorer over two roots, the vault and the repository.
+  - A folder tree with a filter, and tabs (⌘-click opens a new one).
+  - A reading view for Markdown: properties, callouts (`> [!warning]`), task lists, tags, highlights, and `[[wikilinks]]` and relative links that open the note they point at. Unresolved links are dimmed. A source toggle shows the raw text; other files show with line numbers.
+  - A right pane with the note's outline, its backlinks and outgoing links, its tags, and a local graph of its neighbours.
+  - A left sidebar with four panes, as in Obsidian:
+    - **Files**: the tree.
+    - **Search** (⌘⇧F): every word must appear; `#tag` or `tag:x` matches a tag and its children, `path:x` a folder. Hits list notes first, with each matching line and its number; a click opens the file at that line and flashes it.
+    - **Tags**: every tag, nested by `/`, with counts. A click searches for it.
+    - **Bookmarks**: files starred with the star beside the path, kept in your browser.
+  - Hovering a `[[link]]` or a backlink shows the note in a preview card; `[[note#Heading]]` previews just that section.
+  - `![[note]]` and `![[note#Heading]]` embed the note inline, two levels deep at most, never itself.
+  - A status bar with backlinks, words and characters (lines and bytes for other files), and buttons to hide either sidebar. Hidden sidebars stay hidden.
+  - The drawer's **Open in vault** jumps from an item to its note.
+- **Graph**: a force-directed graph with three views:
+  - **Line**: stations with their pass and rework edges, the agents that work them, the items and where they are, and the files each recent item changed, so items that touch the same code meet.
+  - **Notes**: the vault's or the repository's Markdown notes and the links between them, with unresolved links as ghost nodes, coloured by what each note is (station, agent, item, visit, catalog).
+  - **Folders**: the file structure, folders linked to what they hold.
+
+  Hover lights a node's neighbours and dims the rest; drag, pan and scroll to zoom; click opens the note, the item or the page. A side panel has search, filters, the colour groups and the force settings.
+- **Blueprint**: a diagram of the line, with the rework paths drawn as arcs, the lint warnings, and the editor for stations, agents, cascades, panels, playbooks, rework targets, limits and lessons. **Copy Mermaid** copies the saved blueprint as a flowchart.
 - **Models**: agents with their model, harness, context window and slots. Also the roles inside a relay build, and the plan for this machine with its GPUs, servers and commands.
 - **Stats**:
   - items done, failed and active, lead time, cost per item done, and the share done with no rework
@@ -151,8 +235,19 @@ The panel has five pages. Number keys `1` to `5` switch between them, `N` adds a
   - a pass rate and a **sent back** count for each station, and for each station, agent and harness. Sent back counts passes that a later station overturned.
 
   The sent-back count is the number for picking a cascade. A cheap model with a high pass rate that is often sent back is not as cheap as it looks.
+  - the latest lessons, with a link to `LESSONS.md`
 
-The panel is dark by default and follows your system's light mode.
+The panel takes its look from Obsidian: neutral greys, a violet accent, a left ribbon, tabs, and a graph view. It is dark by default and follows your system's light mode. The first amber look is kept as a theme; switch with the command palette. The choice is kept in the browser.
+
+![Files: a visit note in the vault, with its properties, the panel's reviews, backlinks and a local graph](img/files.png)
+
+![Files: search for "redirect", with the matching lines; the hit opens and flashes](img/files-search.png)
+
+![Files: a repository note with a callout, an embedded README, a highlight and tasks](img/files-embed.png)
+
+![Files: hovering a wikilink previews the note](img/files-preview.png)
+
+![Graph: the vault's notes, coloured by station, agent, item and visit](img/graph.png)
 
 ![The console: a harness run streamed live, then its stats, answer and diff](img/console.png)
 
@@ -188,6 +283,7 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
 - **Page.** The page has a strict CSP (`script-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`). All item text is inserted as text, never as HTML.
 - **Secrets.** API keys stay in the environment, and the panel shows only the variable's name. Header values are never sent to the panel. An edit that sends the placeholder back keeps the stored value (`TestConfigEditsValidateBeforeWriting`).
 - **Inputs.** Item artifacts are read by plain file name only, and names that try to leave the item's folder are refused.
+- **Files.** The explorer serves a repository file only if `git ls-files --cached --others --exclude-standard` lists it, so ignored files such as `.env` are never listed or served. The path must still be inside the checkout after symlinks are followed, files over 512 KB are cut, and binary files are flagged and not sent. `.relay/` is left out of the repository root; the vault has its own (`TestExplorerServesOnlyWhatGitShows`).
 - **Console.** Console runs never write to your checkout: each one works in its own worktree under `.relay/console/` and commits to its own branch.
 - **Station output.** Station prompts mark item text, documents and diffs as data, not instructions. Station output passes through the same secret redaction as relay runs.
 - **Model servers.** The vLLM and Ollama servers have no authentication. relay's compose file binds them to `127.0.0.1`. When relay and the GPU box are different machines, reach the box over an SSH tunnel or a private network.
@@ -207,9 +303,11 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
   - cancellation (`TestCancelStopsARunningStage`)
   - crash recovery and the lock (`TestStoreRecoversAndLocks`)
   - the real pipeline as a station (`TestRealRelayStage`)
-- `internal/server/server_test.go` drives the API: tokens, the item lifecycle, config edits that must validate before they write, the event stream, the hardware plan, console runs on their own branch (`TestConsoleRunsOnItsOwnBranch`), and item diffs and live activity (`TestItemDiffAndActivity`).
+- `internal/factory/graph_test.go` covers panels under each quorum (`TestPanelQuorum`), a panelist that errors, lessons from one item reaching the next item's build, how points are pulled from a review (`TestLessonPoints`), the vault's shape and links, and the blueprint graph and lint (`TestBlueprintGraph`).
+- `internal/server/server_test.go` drives the API: tokens, the item lifecycle, config edits that must validate before they write, the event stream, the hardware plan, console runs on their own branch (`TestConsoleRunsOnItsOwnBranch`), item diffs and live activity (`TestItemDiffAndActivity`), the explorer's file rules, and the line and notes graphs (`TestVaultAndLineGraph`). `internal/server/search_test.go` covers search by words, tags and path, with ignored files and symlinks out of the repository never read (`TestSearchAndTags`), and line clipping that keeps whole runes.
+- `internal/notes/notes_test.go` covers frontmatter, tags, wikilinks and Markdown links (skipping code), and Obsidian's link resolution (`TestResolve`).
 - `internal/models/models_test.go` covers hardware detection, backend and model choice, and config merging that keeps unknown keys and never overwrites an agent by accident.
-- The panel itself was checked in a real browser (Playwright, Chromium) against the demo. Every page, the item drawer's four tabs and a console run were captured, and the browser logged no errors or Content Security Policy violations.
+- The panel itself was checked in a real browser (Playwright, Chromium) against the demo. Every page, the item drawer's four tabs, a console run, the Files reading view on vault and repository notes, search, tags, bookmarks, hover previews, embeds, hidden sidebars kept across a reload, all three graphs and the command palette were captured, and the browser logged no errors or Content Security Policy violations.
 
 ## Known limitations
 

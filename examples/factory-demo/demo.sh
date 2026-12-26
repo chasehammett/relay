@@ -26,4 +26,4 @@ cp "$here/relay-open.json" relay.json
 "$relay" factory add -d "Let users export their data as CSV." "CSV export"
 "$relay" factory add -d "Stop the redirect loop after login." "Fix login redirect loop"
 echo "repository: $work"
-"$relay" serve -open
+"$relay" serve ${SERVE_FLAGS:--open}

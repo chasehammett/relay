@@ -23,7 +23,13 @@ import (
 type Foreman struct {
 	Repo  string // repository root
 	Store *Store
-	Log   io.Writer
+
+	vaultMu sync.Mutex // one vault writer at a time: notes share .tmp names
+	// flow serialises scheduling with recording a result, so an item's
+	// failure and the andon it may trigger land together: the scheduler
+	// never sees the freed slot before the line is stopped.
+	flow sync.Mutex
+	Log  io.Writer
 	// Relay runs relay stages; nil means the real pipeline (runRelay).
 	Relay RelayFunc
 	// Every is the scheduling interval; default one second. A new item or
@@ -78,6 +84,9 @@ func (f *Foreman) SetConfig(cfg *config.Config) error {
 	f.mu.Lock()
 	f.cfg, f.agents = cfg, f.newB(cfg)
 	f.mu.Unlock()
+	if err := f.WriteVault(); err != nil {
+		f.logf("vault: %v", err)
+	}
 	f.Wake()
 	return nil
 }
@@ -139,12 +148,14 @@ func (f *Foreman) Add(title, description string) (*Item, error) {
 		return nil, err
 	}
 	it, err = f.Store.Update(it.ID, func(x *Item) error { x.Base = base; return nil })
+	f.vaultItem(it)
 	f.Wake()
 	return it, err
 }
 
 // Run schedules until ctx ends, then waits for running stages to stop.
 func (f *Foreman) Run(ctx context.Context) {
+	f.refreshVault()
 	every := f.Every
 	if every <= 0 {
 		every = time.Second
@@ -166,6 +177,7 @@ func (f *Foreman) Run(ctx context.Context) {
 // RunUntilIdle schedules until nothing is queued or running (items waiting
 // for a human do not count), or the line stops.
 func (f *Foreman) RunUntilIdle(ctx context.Context) error {
+	f.refreshVault()
 	every := f.Every
 	if every <= 0 {
 		every = 200 * time.Millisecond
@@ -202,6 +214,8 @@ func (f *Foreman) RunUntilIdle(ctx context.Context) error {
 
 // schedule starts every queued item that has a free slot in its stage.
 func (f *Foreman) schedule(ctx context.Context) {
+	f.flow.Lock()
+	defer f.flow.Unlock()
 	if stopped, _ := f.Line(); stopped || ctx.Err() != nil {
 		return
 	}
@@ -249,6 +263,10 @@ func (f *Foreman) start(ctx context.Context, it *Item, st config.Stage) bool {
 	}
 	step := Step{Stage: st.Name, Visit: visit, Started: time.Now()}
 	who := st.Kind
+	if len(st.Panel) > 0 {
+		step.Agent, who = "panel: "+strings.Join(st.Panel, ", "), "panel"
+		step.Harness = "panel"
+	}
 	if ag != nil {
 		step.Agent, who = ag.Name(), ag.Name()
 		step.Harness = agent.HarnessOf(ag)
@@ -290,7 +308,7 @@ var errSkip = errors.New("skip")
 // kind's default (roles.worker for relay stages, none for gates).
 func (f *Foreman) stageAgent(st config.Stage, visit int) (agent.Agent, error) {
 	name := st.AgentFor(visit)
-	if name == "" {
+	if name == "" || len(st.Panel) > 0 {
 		return nil, nil
 	}
 	f.mu.Lock()
@@ -323,34 +341,54 @@ func (f *Foreman) finish(id string, st config.Stage, o outcome) {
 	}
 	bp := f.config().Factory
 	var final string
+	var lesson *Lesson
+	f.flow.Lock()
 	it, err := f.Store.Update(id, func(x *Item) error {
 		if x.Status == Canceled {
 			return errSkip
 		}
-		n := len(x.History) - 1
-		if n >= 0 && x.History[n].Stage == st.Name && x.History[n].Ended.IsZero() {
-			h := &x.History[n]
-			h.Ended, h.Result, h.Summary, h.Artifact = time.Now(), o.result, truncate(o.summary, 4000), art
-			h.RunID, h.CostUSD, h.Tokens = o.runID, o.cost, o.tokens
-			if o.agent != "" {
-				h.Agent = o.agent
-			}
-		}
-		x.CostUSD += o.cost
-		if o.runID != "" {
-			x.RunIDs = append(x.RunIDs, o.runID)
-		}
-		if o.branch != "" {
-			x.Branch = o.branch
-		}
+		record(x, st, o, art)
 		final = advance(x, bp, st, o.result, o.summary)
+		if (o.result == "fail" || o.result == "rejected") && x.Status == Queued && x.Stage == st.OnFail {
+			lesson = &Lesson{Time: time.Now(), From: st.Name, To: st.OnFail, Item: x.ID, Points: lessonPoints(o.summary)}
+		}
 		return nil
 	})
+	if err == nil {
+		// The lesson lands before the scheduler can start the station it
+		// is for, so the very next visit reads it.
+		if lesson != nil && bp.Lessons {
+			f.Store.AddLesson(*lesson)
+		}
+		f.count(final)
+	}
+	f.flow.Unlock()
 	if err != nil {
 		return
 	}
+	f.vaultItem(it)
 	f.logf("%s: %s %s -> %s %s", id, st.Name, o.result, it.Stage, it.Status)
-	f.count(final)
+}
+
+// record closes the open visit with its outcome and adds its cost, run and
+// branch to the item.
+func record(x *Item, st config.Stage, o outcome, art string) {
+	n := len(x.History) - 1
+	if n >= 0 && x.History[n].Stage == st.Name && x.History[n].Ended.IsZero() {
+		h := &x.History[n]
+		h.Ended, h.Result, h.Summary, h.Artifact = time.Now(), o.result, truncate(o.summary, 4000), art
+		h.RunID, h.CostUSD, h.Tokens = o.runID, o.cost, o.tokens
+		if o.agent != "" {
+			h.Agent = o.agent
+		}
+	}
+	x.CostUSD += o.cost
+	if o.runID != "" {
+		x.RunIDs = append(x.RunIDs, o.runID)
+	}
+	if o.branch != "" {
+		x.Branch = o.branch
+	}
 }
 
 // advance applies a stage result to an item and returns the item's new
@@ -450,7 +488,7 @@ func (f *Foreman) fail(id, reason string) {
 
 // enterHuman parks an item at a human stage.
 func (f *Foreman) enterHuman(id string, st config.Stage) {
-	_, _ = f.Store.Update(id, func(x *Item) error {
+	it, err := f.Store.Update(id, func(x *Item) error {
 		if x.Status != Queued {
 			return errSkip
 		}
@@ -459,6 +497,9 @@ func (f *Foreman) enterHuman(id string, st config.Stage) {
 		x.History = append(x.History, Step{Stage: st.Name, Visit: x.Visits[st.Name], Started: time.Now()})
 		return nil
 	})
+	if err == nil {
+		f.vaultItem(it)
+	}
 }
 
 // Decide approves or rejects an item waiting at a human stage. A rejection
@@ -466,6 +507,9 @@ func (f *Foreman) enterHuman(id string, st config.Stage) {
 func (f *Foreman) Decide(id string, approve bool, note string) (*Item, error) {
 	bp := f.config().Factory
 	var final string
+	var lesson *Lesson
+	f.flow.Lock()
+	defer f.flow.Unlock()
 	it, err := f.Store.Update(id, func(x *Item) error {
 		if x.Status != Waiting {
 			return fmt.Errorf("item %s is not waiting for a decision (it is %s)", id, x.Status)
@@ -486,9 +530,16 @@ func (f *Foreman) Decide(id string, approve bool, note string) (*Item, error) {
 			x.History[n].Ended, x.History[n].Result, x.History[n].Summary = time.Now(), result, note
 		}
 		final = advance(x, bp, st, result, note)
+		if !approve && x.Status == Queued && st.OnFail != "" && x.Stage == st.OnFail {
+			lesson = &Lesson{Time: time.Now(), From: st.Name, To: st.OnFail, Item: x.ID, Points: lessonPoints(note)}
+		}
 		return nil
 	})
 	if err == nil {
+		if lesson != nil && bp.Lessons {
+			f.Store.AddLesson(*lesson)
+		}
+		f.vaultItem(it)
 		f.count(final)
 		f.Wake()
 	}
@@ -514,6 +565,9 @@ func (f *Foreman) Cancel(id string) (*Item, error) {
 		}
 		f.mu.Unlock()
 	}
+	if err == nil {
+		f.vaultItem(it)
+	}
 	return it, err
 }
 
@@ -535,5 +589,15 @@ func (f *Foreman) Retry(id string) (*Item, error) {
 	if err == nil {
 		f.Wake()
 	}
+	if err == nil {
+		f.vaultItem(it)
+	}
 	return it, err
+}
+
+// refreshVault rewrites the whole vault, logging rather than failing.
+func (f *Foreman) refreshVault() {
+	if err := f.WriteVault(); err != nil {
+		f.logf("vault: %v", err)
+	}
 }

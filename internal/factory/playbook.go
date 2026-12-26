@@ -163,6 +163,42 @@ Exercise the change the way a user would. Write the pass criteria first, then ch
 
 Check the change is ready to merge: the summary of what changed, the risks, how to roll it back, and anything the operator must do after merging.`,
 
+	// From pstack's blast-radius: what the change breaks beyond the diff.
+	"blast-radius": `# Blast radius
+
+Find what this change could break somewhere else, beyond the diff. Listing the callers is not the job; anyone can grep those. The job is the breakage grep will not show.
+
+1. Say what the change does, including the part the diff does not spell out.
+2. Find the one fact it is safe because of (for example "this only drops entries that are already dead"). Say how sure you are: you said so, you pointed at the line, you showed the bad case cannot happen, or you ran it.
+3. Look where grep stops: the library code it calls, when things run (teardown, retries, concurrency), config and data it reads, other services that depend on its output.
+4. For each risk: how it breaks, the file and line, how likely, how bad, and how to check.
+5. List what you checked and cleared, separately.
+
+Fail when a confirmed risk would reach a user or the one fact is unproven and the change is not small.`,
+
+	// From pstack's interrogate: adversarial review where only proven
+	// findings count. Best as a panel stage, so different models attack.
+	"interrogate": `# Interrogate
+
+Try to break this change. A finding counts only when you can show it: a failing case you walked step by step through the real code, a command and its output, or the exact input that produces the wrong result.
+
+- State the change's intent in one sentence first.
+- For each finding: the input or sequence, what happens, what should happen, the file and line.
+- Drop anything you cannot show. Say "no verified findings" if none survive.
+
+Fail when any verified finding breaks the intent.`,
+
+	// From astack's compound: the durable lesson after the work.
+	"compound": `# Compound
+
+The work is done. Capture what the next change in this repository should know, so the lesson is not paid for twice.
+
+- The standing rule this work revealed, if any, and where it belongs (AGENTS.md, a doc, a test, a lint).
+- A decision that was made and why, in two sentences.
+- Docs that now contradict the code.
+
+Say "nothing to record" when nothing generalizes. Do not restate the change.`,
+
 	"generic": `# Station
 
 Do this station's job for the work item below, using the repository and the earlier stations' documents. Be concrete and brief.`,

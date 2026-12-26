@@ -17,6 +17,13 @@ const (
 	StageHuman = "human" // waits for an operator to approve or reject
 )
 
+// Panel quorums.
+const (
+	QuorumAll      = "all"
+	QuorumMajority = "majority"
+	QuorumAny      = "any"
+)
+
 // Pass rules for agent stages.
 const (
 	PassOutput  = "output"  // any non-empty answer passes
@@ -34,8 +41,12 @@ type Factory struct {
 	// StopAfterFailures stops the line (andon) after this many items fail in
 	// a row, so a broken model or gate does not burn through the queue.
 	// Default 3; 0 keeps the default, a negative value disables it.
-	StopAfterFailures int     `json:"stop_after_failures,omitempty"`
-	Stages            []Stage `json:"stages"`
+	StopAfterFailures int `json:"stop_after_failures,omitempty"`
+	// Lessons keeps a running list of what sent items back (the reviewers'
+	// specific points) and shows a station the recent ones about its own
+	// work, so the line stops repeating a mistake it was already told about.
+	Lessons bool    `json:"lessons,omitempty"`
+	Stages  []Stage `json:"stages"`
 }
 
 // Stage is one station on the line.
@@ -48,7 +59,13 @@ type Stage struct {
 	// Cascade lists agents for later visits: the first visit uses Agent (or
 	// Cascade[0] when Agent is empty), each rework uses the next entry, and
 	// the last one is reused. Cheap open-weight model first, stronger later.
-	Cascade  []string `json:"cascade,omitempty"`
+	Cascade []string `json:"cascade,omitempty"`
+	// Panel runs the stage with several agents at once, each in its own
+	// checkout, and combines their verdicts by Quorum. Different models catch
+	// different problems. A panel stage always uses pass "verdict"; it
+	// replaces Agent and Cascade.
+	Panel    []string `json:"panel,omitempty"`
+	Quorum   string   `json:"quorum,omitempty"`   // all (default), majority or any
 	Playbook string   `json:"playbook,omitempty"` // "zstack:spec", a file path, or empty for the built-in one
 	Run      string   `json:"run,omitempty"`      // gate command; {branch}, {base} and {item} are filled in
 	Pass     string   `json:"pass,omitempty"`     // agent stages: output (default) or verdict
@@ -141,23 +158,13 @@ func (c *Config) validateFactory() error {
 
 // validateStage checks one stage's kind, agents and rework target.
 func (c *Config) validateStage(s Stage, i int) error {
-	switch s.Kind {
-	case StageAgent:
-		if s.AgentFor(0) == "" {
-			return fmt.Errorf("agent stages need an agent")
-		}
-	case StageRelay, StageHuman:
-	case StageGate:
-		if strings.TrimSpace(s.Run) == "" {
-			return fmt.Errorf("gate stages need run")
-		}
-	default:
-		return fmt.Errorf("unknown kind %q (want agent, relay, gate or human)", s.Kind)
+	if err := c.validatePanel(s); err != nil {
+		return err
 	}
-	if s.Pass != "" && s.Pass != PassOutput && s.Pass != PassVerdict {
-		return fmt.Errorf("pass %q is not output or verdict", s.Pass)
+	if err := validateKind(s); err != nil {
+		return err
 	}
-	for _, a := range append([]string{s.Agent}, s.Cascade...) {
+	for _, a := range append(append([]string{s.Agent}, s.Cascade...), s.Panel...) {
 		if _, ok := c.Agents[a]; a != "" && !ok {
 			return fmt.Errorf("unknown agent %q", a)
 		}
@@ -172,4 +179,86 @@ func (c *Config) validateStage(s Stage, i int) error {
 		return fmt.Errorf("on_fail must point back to an earlier stage, not %q", s.OnFail)
 	}
 	return nil
+}
+
+// validateKind checks what a stage's kind requires, and its pass rule.
+func validateKind(s Stage) error {
+	switch s.Kind {
+	case StageAgent:
+		if s.AgentFor(0) == "" && len(s.Panel) == 0 {
+			return fmt.Errorf("agent stages need an agent or a panel")
+		}
+	case StageRelay, StageHuman:
+	case StageGate:
+		if strings.TrimSpace(s.Run) == "" {
+			return fmt.Errorf("gate stages need run")
+		}
+	default:
+		return fmt.Errorf("unknown kind %q (want agent, relay, gate or human)", s.Kind)
+	}
+	if s.Pass != "" && s.Pass != PassOutput && s.Pass != PassVerdict {
+		return fmt.Errorf("pass %q is not output or verdict", s.Pass)
+	}
+	return nil
+}
+
+// validatePanel checks a panel stage's shape.
+func (c *Config) validatePanel(s Stage) error {
+	if len(s.Panel) == 0 {
+		if s.Quorum != "" {
+			return fmt.Errorf("quorum needs a panel")
+		}
+		return nil
+	}
+	switch {
+	case s.Kind != StageAgent:
+		return fmt.Errorf("panels are for agent stages")
+	case s.Agent != "" || len(s.Cascade) > 0:
+		return fmt.Errorf("a panel replaces agent and cascade; set one or the other")
+	case len(s.Panel) < 2:
+		return fmt.Errorf("a panel needs at least two agents")
+	case s.Pass != "" && s.Pass != PassVerdict:
+		return fmt.Errorf("a panel combines verdicts, so pass must be verdict")
+	}
+	switch s.Quorum {
+	case "", QuorumAll, QuorumMajority, QuorumAny:
+	default:
+		return fmt.Errorf("quorum %q is not all, majority or any", s.Quorum)
+	}
+	seen := map[string]bool{}
+	for _, a := range s.Panel {
+		if seen[a] {
+			return fmt.Errorf("panel lists %q twice", a)
+		}
+		seen[a] = true
+	}
+	return nil
+}
+
+// PassRule is the stage's pass rule with the default filled in; panels
+// always judge by verdict.
+func (s Stage) PassRule() string {
+	if len(s.Panel) > 0 || s.Pass == PassVerdict {
+		return PassVerdict
+	}
+	return PassOutput
+}
+
+// QuorumRule is the panel's quorum with the default filled in.
+func (s Stage) QuorumRule() string {
+	if s.Quorum == "" {
+		return QuorumAll
+	}
+	return s.Quorum
+}
+
+// Decide applies the quorum to a panel's votes.
+func (s Stage) Decide(pass, fail int) bool {
+	switch s.QuorumRule() {
+	case QuorumAny:
+		return pass > 0
+	case QuorumMajority:
+		return pass > fail
+	}
+	return fail == 0 && pass > 0
 }
