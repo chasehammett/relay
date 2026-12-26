@@ -15,6 +15,9 @@ const (
 	StageRelay = "relay" // the full planner -> workers -> verifier pipeline on the repo
 	StageGate  = "gate"  // a shell command on the item's branch; exit 0 passes
 	StageHuman = "human" // waits for an operator to approve or reject
+	// StagePublish pushes the item, opens a pull or merge request and waits
+	// for CI; with merge it merges once CI passes.
+	StagePublish = "publish"
 )
 
 // Panel quorums.
@@ -82,12 +85,17 @@ type Stage struct {
 	Skills []string `json:"skills,omitempty"`
 	Run    string   `json:"run,omitempty"`  // gate command; {branch}, {base} and {item} are filled in
 	Pass   string   `json:"pass,omitempty"` // agent stages: output (default) or verdict
+	// MinCoverage makes a gate read the total test coverage its command
+	// prints and fail under this percentage.
+	MinCoverage float64 `json:"min_coverage,omitempty"`
+	// Merge lets a publish stage merge the change after CI passes.
+	Merge bool `json:"merge,omitempty"`
 	// OnFail sends a failed item back to an earlier stage with the failure as
 	// feedback. Empty: the item fails.
 	OnFail         string `json:"on_fail,omitempty"`
 	MaxRework      int    `json:"max_rework,omitempty"`      // how many times OnFail may be taken. Default 2
 	WIP            int    `json:"wip,omitempty"`             // overrides Factory.WIP for this stage
-	TimeoutMinutes int    `json:"timeout_minutes,omitempty"` // gates only; default 30
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty"` // gates (default 30) and publish (default 60)
 }
 
 // StageWIP is the limit for one stage.
@@ -172,6 +180,17 @@ func (c *Config) validateFactory() error {
 	return nil
 }
 
+// validateWorkflow checks the fields that belong to one kind of station.
+func (s Stage) validateWorkflow() error {
+	if s.MinCoverage != 0 && (s.Kind != StageGate || s.MinCoverage < 0 || s.MinCoverage > 100) {
+		return fmt.Errorf("min_coverage is a percentage for gate stages")
+	}
+	if s.Merge && s.Kind != StagePublish {
+		return fmt.Errorf("merge is for publish stages")
+	}
+	return nil
+}
+
 // validateStage checks one stage's kind, agents and rework target.
 func (c *Config) validateStage(s Stage, i int) error {
 	if err := c.validatePanel(s); err != nil {
@@ -204,13 +223,16 @@ func validateKind(s Stage) error {
 		if s.AgentFor(0) == "" && len(s.Panel) == 0 {
 			return fmt.Errorf("agent stages need an agent or a panel")
 		}
-	case StageRelay, StageHuman:
+	case StageRelay, StageHuman, StagePublish:
 	case StageGate:
 		if strings.TrimSpace(s.Run) == "" {
 			return fmt.Errorf("gate stages need run")
 		}
 	default:
-		return fmt.Errorf("unknown kind %q (want agent, relay, gate or human)", s.Kind)
+		return fmt.Errorf("unknown kind %q (want agent, relay, gate, human or publish)", s.Kind)
+	}
+	if err := s.validateWorkflow(); err != nil {
+		return err
 	}
 	if len(s.Skills) > 0 && s.Kind != StageAgent && s.Kind != StageRelay {
 		return fmt.Errorf("skills are for agent and relay stages")

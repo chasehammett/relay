@@ -85,6 +85,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/forge", s.forgeStatus)
 	api.HandleFunc("POST /api/forge/import", s.forgeImport)
 	api.HandleFunc("POST /api/items/{id}/change", s.openChange)
+	api.HandleFunc("GET /api/workflows", s.workflows)
+	api.HandleFunc("POST /api/workflows", s.addWorkflow)
+	api.HandleFunc("POST /api/workflows/ci", s.writeCI)
 	mux.Handle("/api/", s.auth(api))
 	return headers(mux)
 }
@@ -170,7 +173,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, stateReply{Stopped: stopped, Why: why, Items: items, Factory: cfg.Factory, Agents: agentViews(cfg),
 		Roles: cfg.Roles, Stats: factory.Compute(items, names), Config: path, Books: books, Now: time.Now(), Lint: cfg.Factory.Lint(), Mermaid: cfg.Factory.Mermaid(),
-		Kinds: []string{config.StageAgent, config.StageRelay, config.StageGate, config.StageHuman}})
+		Kinds: []string{config.StageAgent, config.StageRelay, config.StageGate, config.StageHuman, config.StagePublish}})
 }
 
 func agentViews(cfg *config.Config) []AgentView {

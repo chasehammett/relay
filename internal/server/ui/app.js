@@ -52,6 +52,7 @@ const ICONS = {
   tag: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01", star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z",
   panel: "M4 4h16v16H4zM9 4v16", panelr: "M4 4h16v16H4zM15 4v16",
   skills: "M4 5.5A2.500 2.500 0 0 1 6.500 3H20v15H6.500A2.500 2.500 0 0 0 4 20.500zM4 20.500A1.500 1.500 0 0 0 5.500 22H20M9 7.500h7M9 11.500h5",
+  workflows: "M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M8.500 12.200l2.500 2.500 4.800-5.200",
   repo: "M6 5m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M6 19m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M18 8m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M6 7.500v9M18 10.500c0 4-6 3-11 6.500",
   theme: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 3a13 13 0 0 1 0 18",
   plus: "M12 5v14M5 12h14", x: "M6 6l12 12M18 6L6 18", copy: "M8 8h11v11H8zM5 16V5h11",
@@ -144,7 +145,7 @@ function onEvent(e) {
 // ---------- shell ----------
 const VIEWS = [
   ["line", "Line", "line"], ["console", "Console", "console"], ["files", "Files", "files"], ["graph", "Graph", "graph"],
-  ["blueprint", "Blueprint", "blueprint"], ["skills", "Skills", "skills"], ["repo", "Repo", "repo"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
+  ["blueprint", "Blueprint", "blueprint"], ["skills", "Skills", "skills"], ["workflows", "Workflows", "workflows"], ["repo", "Repo", "repo"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
 ];
 function go(v) {
   if (S.view === "graph" && v !== "graph" && X.graph.view) { saveGraph(); X.graph.view.stop(); X.graph.view = null; }
@@ -153,6 +154,7 @@ function go(v) {
   if (v === "stats") loadLessons();
   if (v === "skills") loadSkills();
   if (v === "repo") loadRepo();
+  if (v === "workflows") loadWorkflows();
   $("#view").dataset.view = ""; render();
 }
 
@@ -187,7 +189,7 @@ function render() {
   if (S.view === "blueprint" && v.dataset.view === "blueprint" && S.draft) { lightFlow(); return; } // keep a form being typed
   if (S.view === "graph" && v.dataset.view === "graph" && X.graph.data) { liveGraph(); return; }
   if ((S.view === "graph" || S.view === "files") && v.dataset.view === S.view) return; // these refresh on their own
-  if ((S.view === "skills" || S.view === "repo") && v.dataset.view === S.view) return; // these load their own data
+  if (["skills", "repo", "workflows"].includes(S.view) && v.dataset.view === S.view) return; // these load their own data
   if (S.view === "models" && v.dataset.view === "models" && v.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") return;
   if (S.view === "console" && v.dataset.view === "console" && v.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") { paintConsoleRight(); return; }
   paint();
@@ -201,7 +203,7 @@ function moreBelow() {
 function paint() {
   const v = $("#view");
   v.dataset.view = S.view;
-  const views = { line: viewLine, console: viewConsole, files: viewFiles, graph: viewGraph, blueprint: viewBlueprint, models: viewModels, skills: viewSkills, repo: viewRepo, stats: viewStats };
+  const views = { line: viewLine, console: viewConsole, files: viewFiles, graph: viewGraph, blueprint: viewBlueprint, models: viewModels, skills: viewSkills, repo: viewRepo, workflows: viewWorkflows, stats: viewStats };
   // A redraw must not move what someone is reading: keep the page's place,
   // the board's, and the activity list's (unless it is at the newest line).
   const keep = v.scrollTop, inner = [".board", ".feed ol"], at = inner.map((q) => { const el = v.querySelector(q); return el && [el.scrollLeft, el.scrollTop, el.scrollHeight]; });
@@ -221,6 +223,7 @@ function who(stage) {
   if (stage.kind === "relay" && !list.length) return "roles.worker";
   if (stage.kind === "gate") return "$ " + stage.run;
   if (stage.kind === "human") return "you";
+  if (stage.kind === "publish") return stage.merge ? "CI, then merge" : "CI, then you merge";
   return list.join(" → ");
 }
 
@@ -677,7 +680,7 @@ function paintConsoleRight() {
 }
 
 // ---------- blueprint ----------
-const KIND_COLOR = { agent: "--run", relay: "--accent", gate: "--gate", human: "--human" };
+const KIND_COLOR = { agent: "--run", relay: "--accent", gate: "--gate", human: "--human", publish: "--flare" };
 function flowDiagram(bp) {
   const W = 150, H = 58, G = 40, top = 64, n = bp.stages.length;
   const width = n * W + (n - 1) * G + 20, height = top + H + 24;
@@ -757,7 +760,8 @@ function viewBlueprint() {
     }
     if (x.kind === "agent" || x.kind === "relay") f.push(field("Skills", h("input", { value: (x.skills || []).join(", "), placeholder: "pstack:tdd, pstack:unslop",
       onchange: (e) => { const v = e.target.value.split(",").map((y) => y.trim()).filter(Boolean); x.skills = v.length ? v : undefined; rerender(); } }), "added to its instructions; browse them on Skills"));
-    if (x.kind === "gate") f.push(field("Command", text(x, "run", "go test ./..."), "{branch} {base} {item} are filled in"));
+    if (x.kind === "gate") f.push(field("Command", text(x, "run", "go test ./..."), "{branch} {base} {item} are filled in"), field("Minimum coverage %", text(x, "min_coverage", "off", true), "reads the total the command prints"));
+    if (x.kind === "publish") f.push(field("Merge", h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!x.merge, onchange: (e) => { x.merge = e.target.checked || undefined; rerender(); } }), "merge when CI passes"), "off: you merge it"));
     f.push(field("On fail, send back to", select(x, "on_fail", earlier, "fail the item")));
     if (x.on_fail) f.push(field("Max reworks", text(x, "max_rework", "2", true)));
     if (x.kind !== "human") f.push(field("WIP limit", text(x, "wip", String(bp.wip || 2), true)));
@@ -789,7 +793,8 @@ function viewBlueprint() {
         agents.length > 1 ? h("button", { onclick: () => { bp.stages.push({ name: "panel-" + (bp.stages.length + 1), kind: "agent", panel: agents.slice(0, 3), quorum: "majority", pass: "verdict" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Review panel") : null,
         h("button", { onclick: () => { bp.stages.push({ name: "tests", kind: "gate", run: "make test" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Gate"),
         h("button", { onclick: () => { bp.stages.push({ name: "approve", kind: "human" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Human check"),
-        h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Relay build"))));
+        h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Relay build"),
+        h("button", { onclick: () => go("workflows") }, "Ready-made workflows"))));
 }
 
 // ---------- models ----------

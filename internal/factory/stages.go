@@ -391,6 +391,9 @@ func (f *Foreman) runGateStage(ctx context.Context, it *Item, st config.Stage, v
 	switch {
 	case err == nil:
 		o.result, o.summary = "pass", "exit 0"
+		if st.MinCoverage > 0 {
+			judgeCoverage(&o, text, st.MinCoverage)
+		}
 	case errors.Is(cctx.Err(), context.DeadlineExceeded):
 		o.result, o.summary = "fail", fmt.Sprintf("timed out after %v\n\n%s", timeout, truncateTail(text, 4000))
 	case ctx.Err() != nil:

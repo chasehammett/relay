@@ -32,6 +32,8 @@ type Foreman struct {
 	Log  io.Writer
 	// Relay runs relay stages; nil means the real pipeline (runRelay).
 	Relay RelayFunc
+	// Publish runs publish stages; nil when no host is connected.
+	Publish PublishFunc
 	// Every is the scheduling interval; default one second. A new item or
 	// a decision wakes the foreman early.
 	Every time.Duration
@@ -328,6 +330,8 @@ func (f *Foreman) runStage(ctx context.Context, it *Item, st config.Stage, visit
 		return f.runAgentStage(ctx, it, st, visit, ag)
 	case config.StageGate:
 		return f.runGateStage(ctx, it, st, visit)
+	case config.StagePublish:
+		return f.runPublishStage(ctx, it, st)
 	case config.StageRelay:
 		return f.runRelayStage(ctx, it, st, visit, ag)
 	}

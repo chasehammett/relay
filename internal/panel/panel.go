@@ -55,6 +55,7 @@ func Open(ctx context.Context, cfgPath, dir string, log io.Writer) (*factory.For
 		return nil, err
 	}
 	f.Log = log
+	forge.Connect(f)
 	return f, nil
 }
 

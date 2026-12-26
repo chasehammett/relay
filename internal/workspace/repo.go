@@ -370,6 +370,11 @@ func Head(ctx context.Context, dir string) (string, error) {
 	return git(ctx, dir, "rev-parse", "HEAD")
 }
 
+// Resolve is the commit ref points at in root.
+func Resolve(ctx context.Context, root, ref string) (string, error) {
+	return git(ctx, root, "rev-parse", "--verify", ref+"^{commit}")
+}
+
 // Root is the top of the checkout containing dir.
 func Root(ctx context.Context, dir string) (string, error) {
 	return git(ctx, dir, "rev-parse", "--show-toplevel")

@@ -114,6 +114,8 @@ const factoryUsage = `relay factory: work items on the line
   relay factory issues                            open issues on GitHub or GitLab
   relay factory import <number> ...               queue issues as work items
   relay factory pr <id>                           push an item's branch and open a pull or merge request
+  relay factory workflows                         ready-made test, coverage, lint, scan and publish stations
+  relay factory ci [write] [self-hosted]          print or write a CI file for this repository
   relay factory lessons [-stage name]             what sent work back, which stations read before they start
 
 Common flags: -c relay.json -C dir. While relay serve runs it owns the line;
@@ -190,6 +192,8 @@ func localFactory(ctx context.Context, f *factory.Foreman, a factoryArgs) error 
 		return nil
 	case "issues", "import", "pr":
 		return forgeCommand(ctx, f, a)
+	case "workflows", "ci":
+		return workflowCommand(ctx, f, a)
 	case "lessons":
 		return printLessons(os.Stdout, f.Store.AllLessons(), a.stage)
 	case "run":

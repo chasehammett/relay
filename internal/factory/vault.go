@@ -181,6 +181,12 @@ func stageBody(bp *config.Factory, i int, s config.Stage) string {
 			names = append(names, "[["+agentNote(a)+"]]")
 		}
 		fmt.Fprintf(&b, "A panel of %s reviews at once; quorum **%s**.\n\n", strings.Join(names, ", "), s.QuorumRule())
+	case s.Kind == config.StagePublish:
+		b.WriteString("Opens a pull or merge request and waits for CI.")
+		if s.Merge {
+			b.WriteString(" Merges once CI passes.")
+		}
+		b.WriteString("\n\n")
 	case s.Kind == config.StageHuman:
 		b.WriteString("Waits for an operator to approve or reject.\n\n")
 	default:
