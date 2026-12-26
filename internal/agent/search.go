@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // editFile replaces old with new in a file. old must occur exactly once
@@ -291,39 +292,17 @@ func grepFile(full string, re *regexp.Regexp, limit int) []string {
 // nearest finds the part of src most like old, for an edit that missed: the
 // window of the same number of lines whose words overlap old's the most. It
 // returns those lines numbered, plus one of context each side, or "" when
-// nothing shares a word. The model can then copy text that is really there.
+// under a third of old's words match. The model can then copy text that is
+// really there.
 func nearest(src, old string) string {
 	lines := strings.Split(src, "\n")
 	want := strings.Split(strings.Trim(old, "\n"), "\n")
-	if len(lines) == 0 || len(want) == 0 || len(want) > 200 {
+	if len(want) > 200 {
 		return ""
 	}
-	words := func(ls []string) map[string]bool {
-		m := map[string]bool{}
-		for _, l := range ls {
-			for _, w := range strings.FieldsFunc(l, func(r rune) bool {
-				return !(r == '_' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z')
-			}) {
-				m[w] = true
-			}
-		}
-		return m
-	}
-	target := words(want)
-	best, bestAt := 0, -1
-	for i := 0; i+len(want) <= len(lines) || (i == 0 && len(lines) < len(want)); i++ {
-		end := min(len(lines), i+len(want))
-		score := 0
-		for w := range words(lines[i:end]) {
-			if target[w] {
-				score++
-			}
-		}
-		if score > best {
-			best, bestAt = score, i
-		}
-	}
-	if bestAt < 0 || best*3 < len(target) { // under a third of old's words: no real match
+	target := wordSet(want)
+	bestAt, best := bestWindow(lines, len(want), target)
+	if bestAt < 0 || best*3 < len(target) {
 		return ""
 	}
 	from, to := max(0, bestAt-1), min(len(lines), bestAt+len(want)+1)
@@ -332,4 +311,34 @@ func nearest(src, old string) string {
 		fmt.Fprintf(&b, "%5d  %s\n", i+1, lines[i])
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// bestWindow returns the start of the n-line window of lines sharing the
+// most words with target, and that count; -1 when none shares any.
+func bestWindow(lines []string, n int, target map[string]bool) (int, int) {
+	bestAt, best := -1, 0
+	for i := 0; i < max(1, len(lines)-n+1); i++ {
+		score := 0
+		for w := range wordSet(lines[i:min(len(lines), i+n)]) {
+			if target[w] {
+				score++
+			}
+		}
+		if score > best {
+			bestAt, best = i, score
+		}
+	}
+	return bestAt, best
+}
+
+// wordSet is the identifiers and numbers in lines.
+func wordSet(lines []string) map[string]bool {
+	isWord := func(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	m := map[string]bool{}
+	for _, l := range lines {
+		for _, w := range strings.FieldsFunc(l, func(r rune) bool { return !isWord(r) }) {
+			m[w] = true
+		}
+	}
+	return m
 }
