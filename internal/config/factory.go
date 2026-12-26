@@ -45,8 +45,18 @@ type Factory struct {
 	// Lessons keeps a running list of what sent items back (the reviewers'
 	// specific points) and shows a station the recent ones about its own
 	// work, so the line stops repeating a mistake it was already told about.
-	Lessons bool    `json:"lessons,omitempty"`
-	Stages  []Stage `json:"stages"`
+	Lessons bool `json:"lessons,omitempty"`
+	// Intake queues tracker issues that carry a label.
+	Intake *Intake `json:"intake,omitempty"`
+	Stages []Stage `json:"stages"`
+}
+
+// Intake watches the repository's issues on GitHub or GitLab. Adding the
+// label to an issue is the decision to build it, and only people the
+// repository trusts can add labels.
+type Intake struct {
+	Label        string `json:"label"`
+	EveryMinutes int    `json:"every_minutes,omitempty"` // default 2
 }
 
 // Stage is one station on the line.
@@ -67,8 +77,11 @@ type Stage struct {
 	Panel    []string `json:"panel,omitempty"`
 	Quorum   string   `json:"quorum,omitempty"`   // all (default), majority or any
 	Playbook string   `json:"playbook,omitempty"` // "zstack:spec", a file path, or empty for the built-in one
-	Run      string   `json:"run,omitempty"`      // gate command; {branch}, {base} and {item} are filled in
-	Pass     string   `json:"pass,omitempty"`     // agent stages: output (default) or verdict
+	// Skills are added to the station's instructions beside its playbook, on
+	// agent and relay stages: "pstack:tdd", "zstack:my-skill".
+	Skills []string `json:"skills,omitempty"`
+	Run    string   `json:"run,omitempty"`  // gate command; {branch}, {base} and {item} are filled in
+	Pass   string   `json:"pass,omitempty"` // agent stages: output (default) or verdict
 	// OnFail sends a failed item back to an earlier stage with the failure as
 	// feedback. Empty: the item fails.
 	OnFail         string `json:"on_fail,omitempty"`
@@ -139,6 +152,9 @@ func (c *Config) validateFactory() error {
 	if len(f.Stages) == 0 {
 		return fmt.Errorf("factory: a blueprint needs at least one stage")
 	}
+	if f.Intake != nil && strings.TrimSpace(f.Intake.Label) == "" {
+		return fmt.Errorf("factory: intake needs a label")
+	}
 	seen := map[string]bool{}
 	for i, s := range f.Stages {
 		where := fmt.Sprintf("factory stage %d (%s)", i+1, s.Name)
@@ -195,6 +211,9 @@ func validateKind(s Stage) error {
 		}
 	default:
 		return fmt.Errorf("unknown kind %q (want agent, relay, gate or human)", s.Kind)
+	}
+	if len(s.Skills) > 0 && s.Kind != StageAgent && s.Kind != StageRelay {
+		return fmt.Errorf("skills are for agent and relay stages")
 	}
 	if s.Pass != "" && s.Pass != PassOutput && s.Pass != PassVerdict {
 		return fmt.Errorf("pass %q is not output or verdict", s.Pass)

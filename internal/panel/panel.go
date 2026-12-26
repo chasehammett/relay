@@ -16,6 +16,7 @@ import (
 
 	"github.com/chasehammett/relay/internal/config"
 	"github.com/chasehammett/relay/internal/factory"
+	"github.com/chasehammett/relay/internal/forge"
 	"github.com/chasehammett/relay/internal/models"
 	"github.com/chasehammett/relay/internal/server"
 	"github.com/chasehammett/relay/internal/workspace"
@@ -66,6 +67,7 @@ func Serve(ctx context.Context, f *factory.Foreman, ln net.Listener, token strin
 	defer stop()
 	done := make(chan struct{})
 	go func() { f.Run(lctx); close(done) }()
+	go forge.Watch(lctx, f, func(ctx context.Context) (*forge.Client, error) { return forge.Open(ctx, f.Repo, "") }, 20*time.Second)
 	go func() {
 		<-lctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -15,9 +15,13 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 
+	"github.com/chasehammett/relay/internal/forge"
 	"github.com/chasehammett/relay/internal/panel"
 	"github.com/chasehammett/relay/internal/workspace"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -73,6 +77,33 @@ func (a *App) ChooseFolder() string {
 	dir, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Open a repository"})
 	if err != nil || dir == "" {
 		return ""
+	}
+	return errText(a.open(dir))
+}
+
+// Clone downloads a repository into ~/relay and opens it. It uses the git
+// credentials already on this computer.
+func (a *App) Clone(link string) string {
+	link = strings.TrimSpace(link)
+	_, project, err := forge.ParseRemote(link)
+	if err != nil {
+		return "That is not a repository address. Use one like https://github.com/owner/name."
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err.Error()
+	}
+	dir := filepath.Join(home, "relay", path.Base(project))
+	if _, err := os.Stat(dir); err == nil {
+		return dir + " already exists. Open it from there, or move it first."
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err.Error()
+	}
+	cmd := exec.CommandContext(a.ctx, "git", "clone", "--", link, dir)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "Could not clone it: " + strings.TrimSpace(string(out))
 	}
 	return errText(a.open(dir))
 }

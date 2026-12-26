@@ -138,6 +138,11 @@ func (f *Foreman) Start() {
 
 // Add queues a new item at the first stage.
 func (f *Foreman) Add(title, description string) (*Item, error) {
+	return f.AddFrom(title, description, nil)
+}
+
+// AddFrom queues a work item that came from a tracker issue.
+func (f *Foreman) AddFrom(title, description string, issue *IssueRef) (*Item, error) {
 	cfg := f.config()
 	base, err := workspace.Head(context.Background(), f.Repo)
 	if err != nil {
@@ -147,7 +152,7 @@ func (f *Foreman) Add(title, description string) (*Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	it, err = f.Store.Update(it.ID, func(x *Item) error { x.Base = base; return nil })
+	it, err = f.Store.Update(it.ID, func(x *Item) error { x.Base, x.Issue = base, issue; return nil })
 	f.vaultItem(it)
 	f.Wake()
 	return it, err

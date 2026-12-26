@@ -104,6 +104,8 @@ relay factory add "Add rate limiting to /login"
 - **The blueprint is a graph.** `relay factory graph` draws it as Mermaid or Graphviz. `relay factory lint` warns about shapes that run but probably are not what you meant: a station that can fail with nowhere to send the item, a rework loop that skips the build, a line with nothing that writes code.
 - **Flow control.** Each station has a WIP limit. Failed items in a row stop the line (an andon) before they burn through the queue. Any agent can carry a `max_concurrency` limit that matches its server's slots, which keeps a local vLLM or Ollama batch full.
 - **Your own hardware.** `relay setup` writes the vLLM compose file or the Ollama settings. Prompts put each station's fixed text first, so vLLM's prefix cache serves it across items.
+- **129 skills built in.** gstack, pstack, astack, mstack, zstack's router and ICM Architect ship in the binary. Put any of them on a station from the Skills page, next to your own.
+- **GitHub and GitLab.** Queue open issues, or have relay pick up the ones you label, and send finished work back as a pull or merge request.
 - **A vault you can open in Obsidian.** The line writes itself out to `.relay/vault` as an ICM workspace: plain Markdown with properties and `[[wikilinks]]`, a catalog note per folder, stations numbered in order, and each item's documents numbered in the order they were made. A person can browse it in Obsidian's graph view; an agent with no memory of the run can open `AGENTS.md` and walk it.
 - **Panel.** The panel has seven pages:
   - **Line**: the board, with live tool calls on every card and a floor activity feed.
@@ -250,7 +252,8 @@ internal/agentspec/     Oracle Agent Spec export
 internal/ledger/        per-call cost and outcome ledger
 internal/doctor/        preflight checks behind `relay doctor`
 internal/view/          trace + ledger + report into the HTML run timeline
-internal/github/        GitHub REST client and pull request body for `relay pr`
+internal/forge/         GitHub and GitLab: issues in, pull and merge requests out
+internal/skills/        the bundled skill packs and the skill library
 internal/tune/          routing advice from solo baselines
 internal/redact/        masks secret values before anything is written or sent
 internal/factory/       the software factory: work items, stations, panels, lessons, the vault, foreman, playbooks, stats

@@ -25,7 +25,7 @@ Run the pipeline:
   relay resume [-c relay.json] [-C dir] <run-id>          continue an interrupted run
   relay doctor [-c relay.json] [-C dir]                   check agents, credentials and gates first
   relay view   [-C dir] [-open] <run-id>                  the run as an HTML timeline
-  relay pr     [-C dir] [-base main] <run-id>             push the result and open a GitHub pull request
+  relay pr     [-C dir] [-base main] <run-id>             push the result and open a pull or merge request
   relay mcp    [-C dir] [-c relay.json]                   serve relay_plan, relay_run, relay_status over MCP (stdio)
 
 One agent in your checkout:
@@ -45,6 +45,7 @@ Measure it:
   relay eval   -tasks tasks.jsonl -ablate relay.json -chaos relay.json
   relay report -results results.jsonl
   relay export -results results.jsonl -solver relay      (SWE-bench predictions)
+  relay skills [-pack pstack] [name]                     the skill library; a name prints that skill
   relay tune   -results results.jsonl -c relay.json -o tuned.json   routing advice from solo baselines
 
 relay never touches your checked-out branch. Run results land on
@@ -85,6 +86,7 @@ var commands = map[string]func(ctx context.Context, args []string) error{
 	"eval":    cmdEval,
 	"report":  func(_ context.Context, a []string) error { return cmdReport(a) },
 	"export":  func(_ context.Context, a []string) error { return cmdExport(a) },
+	"skills":  func(_ context.Context, a []string) error { return cmdSkills(a) },
 	"tune":    func(_ context.Context, a []string) error { return cmdTune(a) },
 	"setup":   cmdSetup,
 	"serve":   cmdServe,

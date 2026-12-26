@@ -111,6 +111,9 @@ const factoryUsage = `relay factory: work items on the line
   relay factory graph [-format mermaid|dot]       draw the blueprint as a graph
   relay factory lint                              warn about blueprint shapes that are probably mistakes
   relay factory vault                             rewrite .relay/vault, the line as an ICM / Obsidian vault
+  relay factory issues                            open issues on GitHub or GitLab
+  relay factory import <number> ...               queue issues as work items
+  relay factory pr <id>                           push an item's branch and open a pull or merge request
   relay factory lessons [-stage name]             what sent work back, which stations read before they start
 
 Common flags: -c relay.json -C dir. While relay serve runs it owns the line;
@@ -185,6 +188,8 @@ func localFactory(ctx context.Context, f *factory.Foreman, a factoryArgs) error 
 		}
 		fmt.Printf("wrote %s (open it in Obsidian, or start at AGENTS.md)\n", f.VaultDir())
 		return nil
+	case "issues", "import", "pr":
+		return forgeCommand(ctx, f, a)
 	case "lessons":
 		return printLessons(os.Stdout, f.Store.AllLessons(), a.stage)
 	case "run":

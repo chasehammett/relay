@@ -45,6 +45,11 @@ type Item struct {
 	// server that is restarting is not hit three times in one second.
 	NotBefore time.Time `json:"not_before,omitempty"`
 
+	// Issue is the tracker issue the item came from, and Change the pull or
+	// merge request opened for it.
+	Issue  *IssueRef `json:"issue,omitempty"`
+	Change string    `json:"change,omitempty"`
+
 	// Base is the commit the item started from; Branch is where its code is
 	// (the latest integration branch of a relay stage), empty before any.
 	Base   string   `json:"base,omitempty"`
@@ -53,6 +58,12 @@ type Item struct {
 
 	History []Step  `json:"history,omitempty"`
 	CostUSD float64 `json:"cost_usd"`
+}
+
+// IssueRef points at a GitHub or GitLab issue.
+type IssueRef struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
 }
 
 // Step is one stage visit.

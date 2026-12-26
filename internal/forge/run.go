@@ -1,4 +1,4 @@
-package github
+package forge
 
 import (
 	"fmt"
@@ -7,8 +7,8 @@ import (
 	"github.com/chasehammett/relay/internal/pipeline"
 )
 
-// Title is the pull request title for a run.
-func Title(rep *pipeline.Report) string {
+// RunTitle is the change title for a relay run.
+func RunTitle(rep *pipeline.Report) string {
 	goal := strings.TrimSpace(rep.Goal)
 	if i := strings.IndexByte(goal, '\n'); i >= 0 {
 		goal = goal[:i]
@@ -19,9 +19,9 @@ func Title(rep *pipeline.Report) string {
 	return goal
 }
 
-// Body summarises a run for reviewers: what was asked, whether relay's
+// RunBody summarises a run for reviewers: what was asked, whether relay's
 // checks passed, what each task did, and how to dig deeper.
-func Body(rep *pipeline.Report) string {
+func RunBody(rep *pipeline.Report) string {
 	var b strings.Builder
 	status := "passed"
 	if !rep.Passed {
@@ -60,9 +60,4 @@ func passFail(ok bool) string {
 		return "passed"
 	}
 	return "failed"
-}
-
-// cell keeps a value from breaking a markdown table row.
-func cell(s string) string {
-	return strings.NewReplacer("|", "\\|", "\n", " ").Replace(s)
 }

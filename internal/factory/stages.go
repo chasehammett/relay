@@ -154,6 +154,7 @@ func (f *Foreman) agentCall(ctx context.Context, it *Item, st config.Stage, visi
 	if cfg.Factory.Lessons {
 		lessons = f.Store.Lessons(st.Name, 12)
 	}
+	pb.Text += extraSkills(st.Skills, cfg.Factory.PlaybooksDir, f.Repo)
 	prompt := stagePrompt(pb, st, it, ref, f.docs(it), diff, lessons)
 	req := agent.Request{Role: "stage:" + st.Name, Task: it.ID, Prompt: prompt, Dir: dir}
 	if st.PassRule() == config.PassVerdict {
@@ -407,6 +408,9 @@ func (f *Foreman) runRelayStage(ctx context.Context, it *Item, st config.Stage, 
 		lessons = f.Store.Lessons(st.Name, 12)
 	}
 	goal := buildGoal(it, f.docs(it), lessons)
+	if bp := f.config().Factory; len(st.Skills) > 0 {
+		goal += "\n# How to work" + extraSkills(st.Skills, bp.PlaybooksDir, f.Repo) + "\n"
+	}
 	runID := fmt.Sprintf("f-%s-%s-%d", shortID(it.ID), st.Name, visit)
 	job := RelayJob{Item: it, Stage: st, Visit: visit, Goal: goal, From: codeRef(it), RunID: runID, Worker: worker}
 	o := outcome{runID: runID}

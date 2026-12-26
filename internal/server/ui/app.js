@@ -51,6 +51,8 @@ const ICONS = {
   search: "M11 11m-7 0a7 7 0 1 0 14 0a7 7 0 1 0-14 0M21 21l-5-5",
   tag: "M3 12V4h8l10 10-8 8zM7.5 7.5h.01", star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z",
   panel: "M4 4h16v16H4zM9 4v16", panelr: "M4 4h16v16H4zM15 4v16",
+  skills: "M4 5.5A2.500 2.500 0 0 1 6.500 3H20v15H6.500A2.500 2.500 0 0 0 4 20.500zM4 20.500A1.500 1.500 0 0 0 5.500 22H20M9 7.500h7M9 11.500h5",
+  repo: "M6 5m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M6 19m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M18 8m-2.500 0a2.500 2.500 0 1 0 5 0a2.500 2.500 0 1 0-5 0M6 7.500v9M18 10.500c0 4-6 3-11 6.500",
   theme: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 3a13 13 0 0 1 0 18",
   plus: "M12 5v14M5 12h14", x: "M6 6l12 12M18 6L6 18", copy: "M8 8h11v11H8zM5 16V5h11",
 };
@@ -142,13 +144,15 @@ function onEvent(e) {
 // ---------- shell ----------
 const VIEWS = [
   ["line", "Line", "line"], ["console", "Console", "console"], ["files", "Files", "files"], ["graph", "Graph", "graph"],
-  ["blueprint", "Blueprint", "blueprint"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
+  ["blueprint", "Blueprint", "blueprint"], ["skills", "Skills", "skills"], ["repo", "Repo", "repo"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
 ];
 function go(v) {
   if (S.view === "graph" && v !== "graph" && X.graph.view) { saveGraph(); X.graph.view.stop(); X.graph.view = null; }
   if (v !== "files" && X.local) { X.local.stop(); X.local = null; }
-  S.view = v; if (v !== "blueprint") S.draft = null; if (v === "console") loadConsoles();
+  S.view = v; if (v !== "blueprint") { S.draft = null; S.edit = null; } if (v === "console") loadConsoles();
   if (v === "stats") loadLessons();
+  if (v === "skills") loadSkills();
+  if (v === "repo") loadRepo();
   $("#view").dataset.view = ""; render();
 }
 
@@ -183,14 +187,21 @@ function render() {
   if (S.view === "blueprint" && v.dataset.view === "blueprint" && S.draft) { lightFlow(); return; } // keep a form being typed
   if (S.view === "graph" && v.dataset.view === "graph" && X.graph.data) { liveGraph(); return; }
   if ((S.view === "graph" || S.view === "files") && v.dataset.view === S.view) return; // these refresh on their own
+  if ((S.view === "skills" || S.view === "repo") && v.dataset.view === S.view) return; // these load their own data
   if (S.view === "models" && v.dataset.view === "models" && v.contains(document.activeElement) && document.activeElement.tagName !== "BUTTON") return;
   if (S.view === "console" && v.dataset.view === "console" && v.contains(document.activeElement) && document.activeElement.tagName === "TEXTAREA") { paintConsoleRight(); return; }
   paint();
 }
+// moreBelow shows a fade and an arrow while a page continues past the window,
+// so a long page never looks cut off.
+function moreBelow() {
+  const v = $("#view");
+  $(".main").classList.toggle("more", v.scrollHeight - v.clientHeight - v.scrollTop > 24);
+}
 function paint() {
   const v = $("#view");
   v.dataset.view = S.view;
-  const views = { line: viewLine, console: viewConsole, files: viewFiles, graph: viewGraph, blueprint: viewBlueprint, models: viewModels, stats: viewStats };
+  const views = { line: viewLine, console: viewConsole, files: viewFiles, graph: viewGraph, blueprint: viewBlueprint, models: viewModels, skills: viewSkills, repo: viewRepo, stats: viewStats };
   // A redraw must not move what someone is reading: keep the page's place,
   // the board's, and the activity list's (unless it is at the newest line).
   const keep = v.scrollTop, inner = [".board", ".feed ol"], at = inner.map((q) => { const el = v.querySelector(q); return el && [el.scrollLeft, el.scrollTop, el.scrollHeight]; });
@@ -200,6 +211,7 @@ function paint() {
     const el = at[i] && v.querySelector(q);
     if (el) { el.scrollLeft = at[i][0]; if (at[i][1] > 4) el.scrollTop = at[i][1] + el.scrollHeight - at[i][2]; }
   });
+  moreBelow();
 }
 
 // ---------- line ----------
@@ -381,6 +393,8 @@ function drawItem() {
   if (it.status === "waiting") acts.push(h("button", { class: "primary", onclick: () => act(() => api("POST", `/api/items/${it.id}/approve`, {}), "Approved") }, "Approve"), h("button", { onclick: () => reject(it) }, "Send back"));
   if (["failed", "canceled"].includes(it.status)) acts.push(h("button", { class: "primary", onclick: () => act(() => api("POST", `/api/items/${it.id}/retry`), "Back in the queue") }, "Retry"));
   if (active(it)) acts.push(h("button", { class: "danger", onclick: () => act(() => api("POST", `/api/items/${it.id}/cancel`), "Canceled") }, "Cancel"));
+  if (it.change) acts.push(h("a", { class: "btn", href: it.change, target: "_blank", rel: "noreferrer" }, "Open the change ↗"));
+  else if (it.branch && !active(it)) acts.push(h("button", { onclick: () => openChange(it) }, "Send to GitHub or GitLab"));
   const tab = (id, label, n) => h("button", { class: S.tab === id ? "on" : "", onclick: () => { S.tab = id; loadItem(it.id); } }, label, n ? h("span", { class: "n" }, n) : null);
   let body;
   if (S.tab === "timeline") body = timeline(it);
@@ -398,6 +412,7 @@ function drawItem() {
         h("span", {}, "Cost"), h("span", {}, money(it.cost_usd)),
         h("span", {}, "From"), h("code", {}, (it.base || "").slice(0, 12)),
         it.branch ? [h("span", {}, "Code on"), h("code", {}, it.branch)] : null,
+        it.issue ? [h("span", {}, "Issue"), h("a", { class: "wl", href: it.issue.url, target: "_blank", rel: "noreferrer" }, "#" + it.issue.number + " ↗")] : null,
         it.description ? [h("span", {}, "Brief"), h("span", { style: "white-space: pre-wrap" }, it.description)] : null),
       h("div", { class: "chips", style: "margin-top: 10px" }, acts, h("button", { class: "ghost", title: "This item's notes in .relay/vault", onclick: () => { closeDrawer(); openFile("vault", `items/${it.id}/${it.id}.md`); } }, "Open in vault")),
       h("div", { class: "tabs" }, tab("timeline", "Timeline", (it.history || []).length), tab("docs", "Documents", (it.files || []).length), tab("diff", "Diff"), tab("live", "Live"))),
@@ -740,15 +755,22 @@ function viewBlueprint() {
         onchange: (e) => { const v = e.target.value.split(",").map((y) => y.trim()).filter(Boolean); x.panel = v.length ? v : undefined; if (v.length) { x.agent = undefined; x.cascade = undefined; x.pass = "verdict"; } else x.quorum = undefined; rerender(); } }), "several agents vote; replaces agent"));
       if (panel) f.push(field("Quorum", select(x, "quorum", ["all", "majority", "any"]), "how many must pass"));
     }
+    if (x.kind === "agent" || x.kind === "relay") f.push(field("Skills", h("input", { value: (x.skills || []).join(", "), placeholder: "pstack:tdd, pstack:unslop",
+      onchange: (e) => { const v = e.target.value.split(",").map((y) => y.trim()).filter(Boolean); x.skills = v.length ? v : undefined; rerender(); } }), "added to its instructions; browse them on Skills"));
     if (x.kind === "gate") f.push(field("Command", text(x, "run", "go test ./..."), "{branch} {base} {item} are filled in"));
     f.push(field("On fail, send back to", select(x, "on_fail", earlier, "fail the item")));
     if (x.on_fail) f.push(field("Max reworks", text(x, "max_rework", "2", true)));
     if (x.kind !== "human") f.push(field("WIP limit", text(x, "wip", String(bp.wip || 2), true)));
     const move = (dd) => { const j = i + dd; if (j < 0 || j >= bp.stages.length) return; [bp.stages[i], bp.stages[j]] = [bp.stages[j], bp.stages[i]]; rerender(); };
-    return h("div", { class: "stage" }, h("div", { class: "num" }, String(i + 1).padStart(2, "0")), h("div", { class: "grid" }, f),
-      h("div", { class: "tools" }, h("button", { class: "small", onclick: () => move(-1), disabled: i === 0, title: "Move up" }, "↑"),
-        h("button", { class: "small", onclick: () => move(1), disabled: i === bp.stages.length - 1, title: "Move down" }, "↓"),
-        h("button", { class: "small danger", onclick: () => { bp.stages.splice(i, 1); rerender(); }, title: "Remove" }, "✕")));
+    const tools = h("div", { class: "tools" }, h("button", { class: "small", onclick: () => move(-1), disabled: i === 0, title: "Move up", "aria-label": "Move up" }, "↑"),
+      h("button", { class: "small", onclick: () => move(1), disabled: i === bp.stages.length - 1, title: "Move down", "aria-label": "Move down" }, "↓"),
+      h("button", { class: "small danger", onclick: () => { bp.stages.splice(i, 1); S.edit = null; rerender(); }, title: "Remove", "aria-label": "Remove" }, "✕"));
+    const open = S.edit === i, uses = [x.playbook, ...(x.skills || [])].filter(Boolean);
+    return h("div", { class: "stage" + (open ? " open" : "") },
+      h("div", { class: "srow" }, h("button", { class: "sthead", "aria-expanded": String(open), onclick: () => { S.edit = open ? null : i; rerender(); } },
+        h("span", { class: "chev" }, "›"), h("span", { class: "num" }, String(i + 1).padStart(2, "0")), h("strong", {}, x.name || "(unnamed)"), h("span", { class: "tag k-" + x.kind }, x.kind),
+        h("span", { class: "swho" }, who(x)), h("span", { class: "sskills" }, uses.length ? trunc(uses.join(", "), 44) : ""), h("span", { class: "sback" }, x.on_fail ? "↩ " + x.on_fail : "")), tools),
+      open ? h("div", { class: "grid" }, f) : null);
   });
   return h("div", {},
     (st.lint || []).length && !dirty ? h("div", { class: "callout c-warning lint" }, h("div", { class: "ctitle" }, h("span", { class: "cicon" }, "⚠"), `Blueprint check: ${st.lint.length} warning${st.lint.length > 1 ? "s" : ""}`),
@@ -759,15 +781,15 @@ function viewBlueprint() {
       h("div", { class: "grid" },
         field("WIP per station", text(bp, "wip", "2", true), "items a station works on at once"),
         field("Stop the line after", text(bp, "stop_after_failures", "3", true), "failed items in a row (−1: never)"),
-        field("Playbooks folder", text(bp, "playbooks_dir", "~/zstack/skills"), "a zstack checkout; built-ins fill gaps"),
+        field("Playbooks folder", text(bp, "playbooks_dir", "~/zstack/skills"), "your own skills; the bundled packs fill gaps"),
         field("Lessons", h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!bp.lessons, onchange: (e) => { bp.lessons = e.target.checked || undefined; rerender(); } }), "remember why work was sent back"), "stations read recent lessons before they start"))),
     h("div", { class: "panel section" }, h("h2", {}, "Stations"), rows,
       h("div", { class: "chips", style: "margin-top: 12px" },
-        h("button", { onclick: () => { bp.stages.push({ name: "review-" + (bp.stages.length + 1), kind: "agent", agent: agents[0], pass: "verdict" }); rerender(); } }, "+ Agent station"),
-        agents.length > 1 ? h("button", { onclick: () => { bp.stages.push({ name: "panel-" + (bp.stages.length + 1), kind: "agent", panel: agents.slice(0, 3), quorum: "majority", pass: "verdict" }); rerender(); } }, "+ Review panel") : null,
-        h("button", { onclick: () => { bp.stages.push({ name: "tests", kind: "gate", run: "make test" }); rerender(); } }, "+ Gate"),
-        h("button", { onclick: () => { bp.stages.push({ name: "approve", kind: "human" }); rerender(); } }, "+ Human check"),
-        h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); rerender(); } }, "+ Relay build"))));
+        h("button", { onclick: () => { bp.stages.push({ name: "review-" + (bp.stages.length + 1), kind: "agent", agent: agents[0], pass: "verdict" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Agent station"),
+        agents.length > 1 ? h("button", { onclick: () => { bp.stages.push({ name: "panel-" + (bp.stages.length + 1), kind: "agent", panel: agents.slice(0, 3), quorum: "majority", pass: "verdict" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Review panel") : null,
+        h("button", { onclick: () => { bp.stages.push({ name: "tests", kind: "gate", run: "make test" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Gate"),
+        h("button", { onclick: () => { bp.stages.push({ name: "approve", kind: "human" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Human check"),
+        h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Relay build"))));
 }
 
 // ---------- models ----------
@@ -809,9 +831,9 @@ function viewModels() {
         hw.wrote ? h("p", { class: "hint" }, "Wrote " + hw.wrote.join(", ")) : null,
         h("h3", {}, "Then start serving"), p.commands.map((c) => h("pre", { class: "cmd" }, c)));
     }
-    add(right, h("h3", {}, "Catalog"), h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "Ollama"), h("th", {}, "vLLM"))),
+    add(right, h("details", { class: "fold" }, h("summary", {}, `All ${hw.catalog.length} models in the catalog`), h("table", { class: "t" }, h("thead", {}, h("tr", {}, h("th", {}, "Model"), h("th", {}, "Ollama"), h("th", {}, "vLLM"))),
       h("tbody", {}, hw.catalog.map((m) => h("tr", {}, h("td", {}, m.name, h("div", { class: "hint" }, m.license)),
-        h("td", {}, m.ollama_tag ? `${m.ollama_tag} · ${m.ollama_mem_gib} GB` : "–"), h("td", {}, m.vllm_repo ? `${m.vllm_mem_gib} GB VRAM` : "–"))))));
+        h("td", {}, m.ollama_tag ? `${m.ollama_tag} · ${m.ollama_mem_gib} GB` : "–"), h("td", {}, m.vllm_repo ? `${m.vllm_mem_gib} GB VRAM` : "–")))))));
   }
   return h("div", { class: "two" }, left, right);
 }
@@ -880,16 +902,16 @@ function viewStats() {
     visited.length ? h("div", { class: "two" },
       h("div", { class: "panel section" }, h("h2", { style: "margin-bottom: 10px" }, "Time per visit"), barChart(visited, (r) => r.avg_ns / 1e9, (r) => r.stage, (v) => dur(v * 1e9), "--run")),
       h("div", { class: "panel section" }, h("h2", { style: "margin-bottom: 10px" }, "Visits and rework"), barChart(visited, (r) => r.visits, (r) => r.stage, (v) => v + " visits", "--accent"))) : null,
-    h("div", { class: "panel section", style: "margin-top: 18px" }, h("h2", { style: "margin-bottom: 8px" }, "By station"), table(x.stages, false)),
-    lessonsPanel(),
-    h("div", { class: "panel section" }, h("h2", {}, "Models and harnesses"),
-      h("p", { class: "hint" }, "Same station, different agents. A cheap model that passes often and is rarely sent back earns the first slot of the cascade."), table(x.by_agent, true)));
+    h("div", { class: "panel section", style: "margin-top: 18px" },
+      h("div", { class: "seg", style: "margin-bottom: 10px" }, [["station", "By station"], ["agent", "By model"], ["lessons", "Lessons"]].map(([k, l]) => h("button", { class: (S.statTab || "station") === k ? "on" : "", onclick: () => { S.statTab = k; paint(); } }, l))),
+      S.statTab === "agent" ? [h("p", { class: "hint" }, "Same station, different agents. A cheap model that passes often and is rarely sent back earns the first slot of the cascade."), table(x.by_agent, true)]
+        : S.statTab === "lessons" ? lessonsPanel() : table(x.stages, false)));
 }
 
 function loadLessons() { api("GET", "/api/lessons").then((l) => { S.lessons = l; if (S.view === "stats") paint(); }).catch(() => {}); }
 function lessonsPanel() {
   const l = S.lessons || [];
-  return h("div", { class: "panel section" }, h("div", { class: "lead" }, h("h2", {}, "Lessons"),
+  return h("div", {}, h("div", { class: "lead" }, h("h2", {}, "What sent work back"),
     h("button", { class: "small ghost", onclick: () => openFile("vault", "LESSONS.md") }, "Open LESSONS.md")),
     !S.state.factory.lessons ? h("p", { class: "hint" }, "Off. Turn on Lessons in the blueprint and every rework records why, for the station it went back to to read next time.") : null,
     l.length ? h("ol", { class: "lessons" }, l.slice(0, 12).map((x) => h("li", {}, h("div", { class: "lh" }, h("strong", {}, x.from), " → ", h("strong", {}, x.to), h("span", { class: "muted" }, " · " + since(x.time) + " ago · "), h("a", { href: "#", onclick: (e) => { e.preventDefault(); openItem(x.item); } }, x.item)),
@@ -905,6 +927,10 @@ function askToken() {
 
 // ---------- boot ----------
 (function boot() {
+  $("#view").addEventListener("scroll", moreBelow, { passive: true });
+  $("#morebtn").addEventListener("click", () => { const v = $("#view"); v.scrollBy({ top: v.clientHeight * 0.8, behavior: calm() ? "auto" : "smooth" }); });
+  new ResizeObserver(moreBelow).observe($("#view"));
+  new MutationObserver(() => requestAnimationFrame(moreBelow)).observe($("#view"), { childList: true, subtree: true });
   const m = location.hash.match(/token=([^&]+)/);
   if (m) { sessionStorage.setItem("relay-token", decodeURIComponent(m[1])); history.replaceState(null, "", location.pathname); }
   document.addEventListener("keydown", (e) => {

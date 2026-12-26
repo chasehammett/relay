@@ -13,6 +13,10 @@
     <h1><img src="wordmark.svg" alt="Relay" width="272"></h1>
     <p>The software factory for coding agents. Open a repository to start its line.</p>
     <button id="open" type="button">Open a repository</button>
+    <form id="clone">
+      <input id="link" placeholder="or paste a GitHub or GitLab address" aria-label="Repository address" autocomplete="off" spellcheck="false">
+      <button type="submit">Clone</button>
+    </form>
     <p id="error" role="alert" hidden></p>
   </section>
   <section id="recent" hidden>

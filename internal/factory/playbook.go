@@ -1,10 +1,11 @@
 package factory
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/chasehammett/relay/internal/skills"
 )
 
 // Playbook is a stage's standing instructions and where they came from.
@@ -15,101 +16,70 @@ type Playbook struct {
 
 // ResolvePlaybook finds a stage's instructions.
 //
-//	"zstack:review" (any prefix) looks for a folder named review holding a
-//	                SKILL.md under dir, then the repo's and the user's
-//	                .claude/skills and .agents/skills, where zstack installs
-//	                its skills; failing that, relay's built-in "review".
+//	"zstack:review" looks for a skill folder named review under dir, then the
+//	                repo's and the user's .claude/skills and .agents/skills;
+//	                failing that, relay's own short playbook of that name, then
+//	                the skill packs bundled in relay.
+//	"pstack:tdd"    names a bundled pack (gstack, pstack, astack, mstack or
+//	                icm) and takes that pack's skill.
 //	"path/to/x.md"  reads that file (relative to the repo).
 //	""              the built-in playbook named after the stage, if any.
 func ResolvePlaybook(ref, stage, dir, repo string) Playbook {
 	if ref == "" {
 		ref = stage
 	}
-	name := ref
-	if i := strings.Index(ref, ":"); i >= 0 {
-		name = ref[i+1:]
-	} else if strings.ContainsAny(ref, "/\\") || strings.HasSuffix(ref, ".md") {
-		p := ref
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(repo, p)
-		}
-		if b, err := os.ReadFile(p); err == nil {
-			return Playbook{Text: stripFrontmatter(string(b)), Source: p}
+	pack, name, named := strings.Cut(ref, ":")
+	if !named {
+		pack, name = "", ref
+		if strings.ContainsAny(ref, "/\\") || strings.HasSuffix(ref, ".md") {
+			p := ref
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(repo, p)
+			}
+			if b, err := os.ReadFile(p); err == nil {
+				return Playbook{Text: skills.Body(string(b)), Source: p}
+			}
 		}
 	}
 	name = strings.TrimPrefix(name, "/")
-	{
-		home, _ := os.UserHomeDir()
-		roots := []string{expandHome(dir)}
-		if repo != "" {
-			roots = append(roots, filepath.Join(repo, ".claude", "skills"), filepath.Join(repo, ".agents", "skills"))
+	if pack != "" && pack != "zstack" && skills.IsPack(pack) {
+		if s, ok := skills.Bundled(pack, name); ok {
+			return fromSkill(s)
 		}
-		if home != "" {
-			roots = append(roots, filepath.Join(home, ".claude", "skills"), filepath.Join(home, ".agents", "skills"))
-		}
-		for _, root := range roots {
-			if p := findSkill(root, name); p != "" {
-				if b, err := os.ReadFile(p); err == nil {
-					return Playbook{Text: stripFrontmatter(string(b)), Source: p}
-				}
-			}
-		}
+	}
+	if s, ok := skills.OnDisk(skills.Roots(dir, repo), name); ok {
+		return fromSkill(s)
 	}
 	if t, ok := builtinPlaybooks[name]; ok {
 		return Playbook{Text: t, Source: "built-in:" + name}
 	}
+	if s, ok := skills.Bundled("", name); ok {
+		return fromSkill(s)
+	}
 	return Playbook{Text: builtinPlaybooks["generic"], Source: "built-in:generic"}
 }
 
-// findSkill returns the first <root>/**/<name>/SKILL.md within four levels.
-func findSkill(root, name string) string {
-	if root == "" || name == "" {
-		return ""
+// maxSkill keeps one skill from filling a small model's context.
+const maxSkill = 24000
+
+func fromSkill(s skills.Skill) Playbook {
+	text := truncate(s.Text(), maxSkill)
+	if s.NeedsTools {
+		text += "\n\nThis skill mentions its pack's own command-line tools. They are not available here: follow the method and skip those commands."
 	}
-	if _, err := os.Stat(root); err != nil {
-		return ""
-	}
-	var found string
-	base := strings.Count(filepath.Clean(root), string(filepath.Separator))
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || found != "" {
-			return fs.SkipDir
-		}
-		if d.IsDir() {
-			if strings.Count(p, string(filepath.Separator))-base > 4 || (strings.HasPrefix(d.Name(), ".") && p != root) || d.Name() == "node_modules" {
-				return fs.SkipDir
-			}
-			if d.Name() == name {
-				if _, err := os.Stat(filepath.Join(p, "SKILL.md")); err == nil {
-					found = filepath.Join(p, "SKILL.md")
-					return fs.SkipAll
-				}
-			}
-		}
-		return nil
-	})
-	return found
+	return Playbook{Text: text, Source: s.Path}
 }
 
-func expandHome(p string) string {
-	if strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, p[2:])
+// extraSkills are a station's skills beside its playbook, as prompt text.
+func extraSkills(refs []string, dir, repo string) string {
+	var b strings.Builder
+	for _, r := range refs {
+		pb := ResolvePlaybook(r, "", dir, repo)
+		if pb.Source != "built-in:generic" {
+			b.WriteString("\n\n## Skill: " + r + "\n\n" + truncate(pb.Text, maxSkill/2))
 		}
 	}
-	return p
-}
-
-// stripFrontmatter drops a leading --- YAML block: it describes when a
-// harness should load the skill, which means nothing to a factory stage.
-func stripFrontmatter(s string) string {
-	if !strings.HasPrefix(s, "---\n") {
-		return strings.TrimSpace(s)
-	}
-	if end := strings.Index(s[4:], "\n---"); end >= 0 {
-		return strings.TrimSpace(s[4+end+4:])
-	}
-	return strings.TrimSpace(s)
+	return b.String()
 }
 
 // builtinPlaybooks are relay's own short stage instructions, used when no

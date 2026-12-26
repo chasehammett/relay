@@ -2,3 +2,17 @@ relay
 Copyright 2026 Chase Hammett
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+internal/skills/bundle.zip holds the Markdown of these skill packs, each under
+the MIT License. The full license texts are in the zip under licenses/, and the
+commits are in pins.json.
+
+  gstack          Copyright (c) 2026 Garry Tan
+  pstack          Copyright (c) 2026 Lauren Tan
+  astack          Copyright (c) 2026 Andy Zhang
+  mstack          Copyright (c) 2026 Mayank Kumar
+  zstack          Copyright (c) 2026 Chase Hammett
+  icm-architect   Copyright (c) 2026 Jake Van Clief
+
+The panel bundles Mona Sans and Geist Mono under the SIL Open Font License 1.1;
+see internal/server/ui/fonts/.

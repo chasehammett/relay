@@ -24,6 +24,7 @@ import (
 
 	"github.com/chasehammett/relay/internal/config"
 	"github.com/chasehammett/relay/internal/factory"
+	"github.com/chasehammett/relay/internal/forge"
 	"github.com/chasehammett/relay/internal/models"
 )
 
@@ -36,6 +37,9 @@ type Server struct {
 	Token string // required on /api when set
 	// Detect inspects the machine for the models page; tests replace it.
 	Detect func(context.Context) models.Hardware
+
+	// Forge opens the repository's host; tests replace it.
+	Forge func(context.Context) (*forge.Client, error)
 
 	cfgMu sync.Mutex // serialises config edits
 
@@ -76,6 +80,11 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/tags", s.tags)
 	api.HandleFunc("GET /api/hardware", s.hardware)
 	api.HandleFunc("POST /api/setup", s.setup)
+	api.HandleFunc("GET /api/skills", s.listSkills)
+	api.HandleFunc("GET /api/skill", s.getSkill)
+	api.HandleFunc("GET /api/forge", s.forgeStatus)
+	api.HandleFunc("POST /api/forge/import", s.forgeImport)
+	api.HandleFunc("POST /api/items/{id}/change", s.openChange)
 	mux.Handle("/api/", s.auth(api))
 	return headers(mux)
 }

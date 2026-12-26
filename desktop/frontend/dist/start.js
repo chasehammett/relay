@@ -16,6 +16,7 @@ async function run(open) {
 
 async function start() {
   $("#open").addEventListener("click", () => run(() => app().ChooseFolder()));
+  $("#clone").addEventListener("submit", (e) => { e.preventDefault(); if ($("#link").value.trim()) run(() => app().Clone($("#link").value)); });
   $("#version").textContent = "Version " + (await app().Version());
   const recent = (await app().Recent()) || [];
   $("#recent").hidden = !recent.length;

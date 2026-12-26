@@ -1,6 +1,7 @@
 package main
 
-// relay pr: push a run's integration branch and open a GitHub pull request.
+// relay pr: push a run's integration branch and open a pull request on
+// GitHub or a merge request on GitLab.
 
 import (
 	"context"
@@ -13,7 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/chasehammett/relay/internal/github"
+	"github.com/chasehammett/relay/internal/forge"
 	"github.com/chasehammett/relay/internal/pipeline"
 )
 
@@ -47,29 +48,24 @@ func cmdPR(ctx context.Context, args []string) error {
 	if err := json.Unmarshal(b, &rep); err != nil {
 		return err
 	}
-	url, err := git("remote", "get-url", *remote)
+	client, err := forge.Open(ctx, root, *remote)
 	if err != nil {
 		return err
 	}
-	owner, repo, err := github.ParseRemote(url)
-	if err != nil {
-		return err
-	}
-	client, err := github.NewClient(ctx)
-	if err != nil {
-		return err
+	if client.Token == "" {
+		return fmt.Errorf("not signed in to %s. %s", client.Host, client.Login())
 	}
 	if *base == "" {
-		if *base, err = client.DefaultBranch(ctx, owner, repo); err != nil {
+		if *base, err = client.DefaultBranch(ctx); err != nil {
 			return err
 		}
 	}
 	head := "relay/" + runID
-	if _, err := git("push", *remote, rep.Integration+":refs/heads/"+head); err != nil {
+	if err := forge.Push(ctx, root, *remote, rep.Integration, head); err != nil {
 		return err
 	}
-	prURL, err := client.CreatePR(ctx, owner, repo, github.PullRequest{
-		Title: github.Title(&rep), Head: head, Base: *base, Body: github.Body(&rep), Draft: *draft || !rep.Passed,
+	prURL, err := client.OpenChange(ctx, forge.Change{
+		Title: forge.RunTitle(&rep), Head: head, Base: *base, Body: forge.RunBody(&rep), Draft: *draft || !rep.Passed,
 	})
 	if err != nil {
 		return err

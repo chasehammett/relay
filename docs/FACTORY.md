@@ -130,14 +130,41 @@ The Blueprint page shows the same warnings above the diagram. Every example conf
 
 ![Editing the blueprint](img/factory-blueprint.png)
 
-### zstack playbooks
+### Skills
 
-`zstack:review` looks for a folder named `review` that holds a `SKILL.md`, then uses that file without its frontmatter. It searches four levels deep under:
-- `playbooks_dir`
-- the repository's `.claude/skills` and `.agents/skills`
-- the same two folders in your home directory
+Relay ships with 129 skills, so nothing has to be installed: the four zstack packs (gstack, pstack, astack, mstack), zstack's own router, and ICM Architect. A station uses a skill in two ways:
 
-Those are the places zstack installs its skills. The pstack skills in a zstack checkout (`interrogate`, `tdd`, `architect`, ...) resolve from `playbooks_dir`. The gstack stage skills (`office-hours`, `review`, `qa`, `ship`) resolve once zstack's installer has set up gstack. Where nothing is found, relay uses its own short built-in playbook for that station. Besides the zstack stage order, the built-ins include three pstack and astack skills that suit a line: `blast-radius` (what the change breaks beyond the diff, and the one fact it is safe because of), `interrogate` (adversarial review where only demonstrated findings count; best as a panel), and `compound` (the durable lesson after the work). The panel shows which source each station resolved to, so a missing skill shows up there and does not fail silently.
+- `"playbook": "pstack:interrogate"` makes the skill the station's instructions.
+- `"skills": ["pstack:tdd", "pstack:unslop"]` adds skills beside the playbook, on agent and relay stations.
+
+The Skills page lists them all, shows each one's text and puts it on a station. `relay skills` lists them in the terminal, and `relay skills pstack:tdd` prints one.
+
+A reference such as `zstack:review` is looked up in this order:
+- the folder set in `playbooks_dir`
+- the repository's `.claude/skills` and `.agents/skills`, then the same two folders in your home directory
+- relay's own short playbook of that name (`office-hours`, `spec`, `autoplan`, `review`, `qa`, `ship`, `blast-radius`, `interrogate`, `compound`)
+- the bundled packs
+
+Naming a pack (`gstack:review`) takes that pack's skill and skips the rest. The panel shows which source each station resolved to.
+
+Three limits to know:
+- Relay gives a station the skill's instructions, never its scripts. Many gstack skills also call gstack's own tools; those are marked, and the station is told to follow the method and skip the commands.
+- A skill is cut at 24,000 characters (12,000 when added beside a playbook), so one skill cannot fill a small model's context.
+- Skills are text that steers an agent, so read ones you did not write. The Skills page flags a few known tricks (piping a download into a shell, credential files, hidden characters, "ignore previous instructions"). No flag does not mean safe.
+
+`scripts/bundle_skills.py` rebuilds the bundle from pinned commits.
+
+## GitHub and GitLab
+
+Relay works on a git repository on your computer, and talks to its host through the `origin` remote. The desktop app can also clone one from its address.
+
+- **Issues in.** The Repo page lists open issues; tick some and queue them. An issue is queued once.
+- **Issues by label.** Set a label on the Repo page (`"intake": {"label": "relay"}` in the blueprint) and relay queues issues that carry it, checking every two minutes. Only people the project trusts can add labels, so adding the label is the decision to build.
+- **Changes out.** On a finished item, **Send to GitHub or GitLab** pushes its branch and opens a pull or merge request with what each station said, closing the issue it came from. An unfinished item opens as a draft.
+
+In the terminal: `relay factory issues`, `relay factory import 12 15` and `relay factory pr <id>`.
+
+To sign in, run `gh auth login` or `glab auth login`, or set `GITHUB_TOKEN` or `GITLAB_TOKEN`. For a self-hosted GitLab set `GITLAB_HOST`; for GitHub Enterprise set `GITHUB_SERVER_URL`. A token is only sent to the host it belongs to (`TestTokenStaysWithItsHost`). Pushing uses your normal git credentials.
 
 ## The vault: the line as an ICM workspace
 
@@ -233,6 +260,7 @@ The panel has seven pages. Number keys `1` to `7` switch between them, `N` adds 
   How much it says follows the zoom (wheel, pinch, `+` and `-`, or the bar at the bottom). **Summary** folds each region into one bubble with its totals; click one to fly in. **Map** shows every node. **Detail** opens a card on each node, with the first lines of a note. Hover a node, or tap it, to expand it at any zoom. With Reduce Motion on, the glow stays and the movement stops.
 - **Blueprint**: a diagram of the line, with the rework paths drawn as arcs, the lint warnings, and the editor for stations, agents, cascades, panels, playbooks, rework targets, limits and lessons. **Copy Mermaid** copies the saved blueprint as a flowchart.
 - **Models**: agents with their model, harness, context window and slots. Also the roles inside a relay build, and the plan for this machine with its GPUs, servers and commands.
+- **Skills** and **Repo**: the skill library, and issues and changes on GitHub or GitLab; see above.
 - **Stats**:
   - items done, failed and active, lead time, cost per item done, and the share done with no rework
   - charts of time per visit and visits per station
