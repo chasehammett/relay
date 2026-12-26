@@ -140,12 +140,12 @@ func List(root string, bp *config.Factory) []Workflow {
 		cover,
 		gate("lint", "Lint and format", "Runs the project's linter.", command(st, func(s Stack) string { return s.Lint })),
 		gate("security", "Security scan", "Checks dependencies for known vulnerabilities.", command(st, func(s Stack) string { return s.Scan })),
-		{ID: "publish", Title: "Ship to the repo", What: "Pushes the branch, opens a pull or merge request and waits for CI. A red build goes back to the build station with the log.",
+		{ID: "publish", Title: "Publish", What: "Pushes the branch, opens a pull or merge request and waits for CI. A red build goes back to the build station with the log.",
 			Stage: config.Stage{Name: "publish", Kind: config.StagePublish}},
 	}
 	for i := range out {
 		if out[i].Stage.OnFail = lastBuild(bp); out[i].Stage.OnFail == "" {
-			out[i].Missing = "The blueprint needs a relay build station first."
+			out[i].Missing = "Add a build station to the blueprint first."
 		}
 		out[i].On = has(bp, out[i])
 	}

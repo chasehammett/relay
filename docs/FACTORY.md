@@ -37,6 +37,8 @@ The `build` station is the real relay pipeline. The reviewer fails every item's 
 
 ### Station kinds
 
+The panel calls a `relay` station a build, a `gate` a check and a `human` an approval. These are the names in `relay.json`:
+
 - **agent**: one call to one agent. The agent runs in a throwaway checkout of the item's code. It sees the item, the documents from earlier stations, and the diff so far. Its answer is the station's document. With `"pass": "verdict"`, the answer must end with `VERDICT: PASS` or `VERDICT: FAIL`. A model that leaves the line off is asked for it in the same conversation, up to twice; an answer still without one counts as a station error, never as a pass.
 - **relay**: the full planner → workers → verifier pipeline. The goal is the item plus every earlier station's document. A rework starts from the previous attempt's integration branch, with the feedback added to the goal. Each run is an ordinary relay run in `.relay/runs/<id>/`, so `relay view` and `relay pr` work on it.
 - **gate**: a shell command on the item's code. Exit 0 passes. `{branch}`, `{base}` and `{item}` are filled in, shell-quoted. With `"min_coverage": 80` it also reads the total coverage the command printed and fails under it.
@@ -169,9 +171,9 @@ To sign in, run `gh auth login` or `glab auth login`, or set `GITHUB_TOKEN` or `
 
 ## Workflows: from tests to a merged change
 
-The Workflows page reads what the repository is built with (Go, Node, Python or Rust) and offers stations to add with one click: tests, test coverage with a minimum, lint, a dependency scan, and **Ship to the repo**. Each one that can fail sends the item back to the build station with the output. `relay factory workflows` lists the commands it found.
+The Workflows page reads what the repository is built with (Go, Node, Python or Rust) and offers stations to add with one click: tests, test coverage with a minimum, lint, a dependency scan, and **Publish**. Each one that can fail sends the item back to the build station with the output. `relay factory workflows` lists the commands it found.
 
-**Ship to the repo** adds a `publish` station at the end of the line, after your own decision if the line has one. Take the human station off for a line that goes from issue to merged change by itself. What it will and will not do:
+**Publish** adds a `publish` station at the end of the line, after your own decision if the line has one. Take the human station off for a line that goes from issue to merged change by itself. What it will and will not do:
 
 - It merges only with `"merge": true`, only the commit CI tested, and only after at least one check passed (`TestPublishMergesTheTestedCommitOnly`). If no check runs within 90 seconds, or all of them were skipped, the change stays open for you.
 - Branch protection still applies. When the host refuses the merge, the change stays open and the item says why.

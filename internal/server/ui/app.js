@@ -143,10 +143,13 @@ function onEvent(e) {
 }
 
 // ---------- shell ----------
-const VIEWS = [
-  ["line", "Line", "line"], ["console", "Console", "console"], ["files", "Files", "files"], ["graph", "Graph", "graph"],
-  ["blueprint", "Blueprint", "blueprint"], ["skills", "Skills", "skills"], ["workflows", "Workflows", "workflows"], ["repo", "Repo", "repo"], ["models", "Models", "models"], ["stats", "Stats", "stats"],
+// The rail in three groups: do the work, look at it, set the line up.
+const NAV = [
+  [["line", "Line"], ["console", "Console"], ["repo", "Repo"]],
+  [["files", "Files"], ["graph", "Graph"], ["stats", "Stats"]],
+  [["blueprint", "Blueprint"], ["workflows", "Workflows"], ["skills", "Skills"], ["models", "Models"]],
 ];
+const VIEWS = NAV.flat();
 function go(v) {
   if (S.view === "graph" && v !== "graph" && X.graph.view) { saveGraph(); X.graph.view.stop(); X.graph.view = null; }
   if (v !== "files" && X.local) { X.local.stop(); X.local = null; }
@@ -161,8 +164,8 @@ function go(v) {
 function renderShell() {
   const st = S.state;
   const waiting = st ? st.items.filter((i) => i.status === "waiting").length : 0;
-  $("#nav").replaceChildren(...VIEWS.map(([id, label, ic]) => h("button", { class: "navbtn" + (S.view === id ? " on" : ""), onclick: () => go(id), title: label },
-    icon(ic), label, id === "line" && waiting ? h("span", { class: "badge" }, waiting) : null)));
+  $("#nav").replaceChildren(...NAV.flatMap((group) => group.map(([id, label], i) => h("button", { class: "navbtn" + (S.view === id ? " on" : "") + (i ? "" : " first"), onclick: () => go(id), title: label },
+    icon(id), label, id === "line" && waiting ? h("span", { class: "badge" }, waiting) : null))));
   add($("#nav"), h("button", { class: "navbtn cmdk", onclick: () => palette("commands"), title: "Command palette (⌘K)" }, icon("search"), "⌘K"));
   add($("#nav"), h("button", { class: "navbtn", onclick: () => palette("themes"), title: "Change the theme" }, icon("theme"), "Theme"));
   const lamp = $("#lamp");
@@ -262,7 +265,7 @@ function viewLine() {
     const ss = byStage[stage.name] || {};
     add(board, h("section", { class: "col" + (items.length ? "" : " idle") + (busy ? " busy" : "") + landed(stage.name, items) },
       h("div", { class: "colhead" },
-        h("div", { class: "name" }, h("span", {}, stage.name), h("span", { class: "tag k-" + stage.kind }, stage.kind)),
+        h("div", { class: "name" }, h("span", {}, stage.name), h("span", { class: "tag k-" + stage.kind }, KIND_NAME[stage.kind])),
         h("div", { class: "who", title: who(stage) }, who(stage)),
         stage.kind === "human" ? null : h("div", { class: "meter" + (busy >= wip ? " full" : ""), title: `${busy} of ${wip} slots in use` }, Array.from({ length: wip }, (_, k) => h("i", { class: k < busy ? "on" : "" }))),
         ss.visits ? h("div", { class: "colstats" }, h("span", {}, `pass ${pct(ss.pass_rate)}`), h("span", {}, `${dur(ss.avg_ns)} avg`), ss.sent_back ? h("span", { class: "rework" }, `↩ ${ss.sent_back}`) : null) : null),
@@ -680,6 +683,8 @@ function paintConsoleRight() {
 }
 
 // ---------- blueprint ----------
+// KIND_NAME is what the panel calls each kind of station in relay.json.
+const KIND_NAME = { agent: "agent", relay: "build", gate: "check", human: "approval", publish: "publish" };
 const KIND_COLOR = { agent: "--run", relay: "--accent", gate: "--gate", human: "--human", publish: "--flare" };
 function flowDiagram(bp) {
   const W = 150, H = 58, G = 40, top = 64, n = bp.stages.length;
@@ -704,7 +709,7 @@ function flowDiagram(bp) {
       s("rect", { x: x(i), y: top, width: W, height: H, rx: 11, fill: "var(--panel2)", stroke: col, "stroke-width": "1.4" }),
       s("rect", { x: x(i), y: top, width: 4, height: H, rx: 2, fill: col }),
       s("text", { x: x(i) + 14, y: top + 23, "font-size": "13", "font-weight": "700", fill: "var(--ink)" }, trunc(st.name || "(unnamed)", 17)),
-      s("text", { x: x(i) + 14, y: top + 41, "font-size": "11", fill: "var(--muted)" }, trunc(st.kind + " · " + who(st), 22))));
+      s("text", { x: x(i) + 14, y: top + 41, "font-size": "11", fill: "var(--muted)" }, trunc(KIND_NAME[st.kind] + " · " + who(st), 22))));
   });
   requestAnimationFrame(lightFlow);
   return h("div", { class: "flowwrap" }, svg);
@@ -740,11 +745,11 @@ function viewBlueprint() {
   const field = (label, input, hint) => h("div", {}, h("label", {}, label), input, hint ? h("div", { class: "hint" }, hint) : null);
   const text = (obj, key, ph, num) => h("input", { value: obj[key] ?? "", placeholder: ph || "", type: num ? "number" : "text",
     oninput: (e) => { obj[key] = num ? (e.target.value === "" ? undefined : Number(e.target.value)) : e.target.value || undefined; }, onchange: rerender });
-  const select = (obj, key, options, blank) => h("select", { onchange: (e) => { obj[key] = e.target.value || undefined; rerender(); } },
-    blank != null ? h("option", { value: "" }, blank) : null, options.map((o) => h("option", { value: o, selected: obj[key] === o }, o)));
+  const select = (obj, key, options, blank, names = {}) => h("select", { onchange: (e) => { obj[key] = e.target.value || undefined; rerender(); } },
+    blank != null ? h("option", { value: "" }, blank) : null, options.map((o) => h("option", { value: o, selected: obj[key] === o }, names[o] || o)));
   const rows = bp.stages.map((x, i) => {
     const earlier = bp.stages.slice(0, i + 1).map((o) => o.name).filter(Boolean);
-    const f = [field("Name", text(x, "name", "review")), field("Kind", select(x, "kind", st.kinds))];
+    const f = [field("Name", text(x, "name", "review")), field("Kind", select(x, "kind", st.kinds, null, KIND_NAME))];
     const panel = (x.panel || []).length > 0;
     if ((x.kind === "agent" && !panel) || x.kind === "relay") {
       f.push(field(x.kind === "relay" ? "Worker" : "Agent", select(x, "agent", agents, x.kind === "relay" ? "roles.worker" : "choose…")));
@@ -764,7 +769,7 @@ function viewBlueprint() {
     if (x.kind === "publish") f.push(field("Merge", h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!x.merge, onchange: (e) => { x.merge = e.target.checked || undefined; rerender(); } }), "merge when CI passes"), "off: you merge it"));
     f.push(field("On fail, send back to", select(x, "on_fail", earlier, "fail the item")));
     if (x.on_fail) f.push(field("Max reworks", text(x, "max_rework", "2", true)));
-    if (x.kind !== "human") f.push(field("WIP limit", text(x, "wip", String(bp.wip || 2), true)));
+    if (x.kind !== "human") f.push(field("Items at once", text(x, "wip", String(bp.wip || 2), true)));
     const move = (dd) => { const j = i + dd; if (j < 0 || j >= bp.stages.length) return; [bp.stages[i], bp.stages[j]] = [bp.stages[j], bp.stages[i]]; rerender(); };
     const tools = h("div", { class: "tools" }, h("button", { class: "small", onclick: () => move(-1), disabled: i === 0, title: "Move up", "aria-label": "Move up" }, "↑"),
       h("button", { class: "small", onclick: () => move(1), disabled: i === bp.stages.length - 1, title: "Move down", "aria-label": "Move down" }, "↓"),
@@ -772,7 +777,7 @@ function viewBlueprint() {
     const open = S.edit === i, uses = [x.playbook, ...(x.skills || [])].filter(Boolean);
     return h("div", { class: "stage" + (open ? " open" : "") },
       h("div", { class: "srow" }, h("button", { class: "sthead", "aria-expanded": String(open), onclick: () => { S.edit = open ? null : i; rerender(); } },
-        h("span", { class: "chev" }, "›"), h("span", { class: "num" }, String(i + 1).padStart(2, "0")), h("strong", {}, x.name || "(unnamed)"), h("span", { class: "tag k-" + x.kind }, x.kind),
+        h("span", { class: "chev" }, "›"), h("span", { class: "num" }, String(i + 1).padStart(2, "0")), h("strong", {}, x.name || "(unnamed)"), h("span", { class: "tag k-" + x.kind }, KIND_NAME[x.kind]),
         h("span", { class: "swho" }, who(x)), h("span", { class: "sskills" }, uses.length ? trunc(uses.join(", "), 44) : ""), h("span", { class: "sback" }, x.on_fail ? "↩ " + x.on_fail : "")), tools),
       open ? h("div", { class: "grid" }, f) : null);
   });
@@ -780,21 +785,21 @@ function viewBlueprint() {
     (st.lint || []).length && !dirty ? h("div", { class: "callout c-warning lint" }, h("div", { class: "ctitle" }, h("span", { class: "cicon" }, "⚠"), `Blueprint check: ${st.lint.length} warning${st.lint.length > 1 ? "s" : ""}`),
       h("ul", {}, st.lint.map((w) => h("li", {}, w)))) : null,
     h("div", { class: "panel section" }, errBox, flowDiagram(bp),
-      h("div", { class: "chips", style: "margin-top: 8px" }, Object.entries(KIND_COLOR).map(([k]) => h("span", { class: "tag k-" + k }, k)), h("span", { class: "hint", style: "margin:0" }, "dashed arcs: where a failure sends the item back"))),
+      h("div", { class: "chips", style: "margin-top: 8px" }, Object.entries(KIND_COLOR).map(([k]) => h("span", { class: "tag k-" + k }, KIND_NAME[k])), h("span", { class: "hint", style: "margin:0" }, "dashed arcs: where a failure sends the item back"))),
     h("div", { class: "panel section" }, h("h2", { style: "margin-bottom: 12px" }, "Line"),
       h("div", { class: "grid" },
-        field("WIP per station", text(bp, "wip", "2", true), "items a station works on at once"),
+        field("Items at once", text(bp, "wip", "2", true), "per station"),
         field("Stop the line after", text(bp, "stop_after_failures", "3", true), "failed items in a row (−1: never)"),
         field("Playbooks folder", text(bp, "playbooks_dir", "~/zstack/skills"), "your own skills; the bundled packs fill gaps"),
         field("Lessons", h("label", { class: "check" }, h("input", { type: "checkbox", checked: !!bp.lessons, onchange: (e) => { bp.lessons = e.target.checked || undefined; rerender(); } }), "remember why work was sent back"), "stations read recent lessons before they start"))),
     h("div", { class: "panel section" }, h("h2", {}, "Stations"), rows,
       h("div", { class: "chips", style: "margin-top: 12px" },
-        h("button", { onclick: () => { bp.stages.push({ name: "review-" + (bp.stages.length + 1), kind: "agent", agent: agents[0], pass: "verdict" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Agent station"),
+        h("button", { onclick: () => { bp.stages.push({ name: "review-" + (bp.stages.length + 1), kind: "agent", agent: agents[0], pass: "verdict" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Agent"),
         agents.length > 1 ? h("button", { onclick: () => { bp.stages.push({ name: "panel-" + (bp.stages.length + 1), kind: "agent", panel: agents.slice(0, 3), quorum: "majority", pass: "verdict" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Review panel") : null,
-        h("button", { onclick: () => { bp.stages.push({ name: "tests", kind: "gate", run: "make test" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Gate"),
-        h("button", { onclick: () => { bp.stages.push({ name: "approve", kind: "human" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Human check"),
-        h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Relay build"),
-        h("button", { onclick: () => go("workflows") }, "Ready-made workflows"))));
+        h("button", { onclick: () => { bp.stages.push({ name: "tests", kind: "gate", run: "make test" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Check"),
+        h("button", { onclick: () => { bp.stages.push({ name: "approve", kind: "human" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Approval"),
+        h("button", { onclick: () => { bp.stages.push({ name: "build", kind: "relay" }); S.edit = bp.stages.length - 1; rerender(); } }, "+ Build"),
+        h("button", { onclick: () => go("workflows") }, "Ready-made checks and CI"))));
 }
 
 // ---------- models ----------

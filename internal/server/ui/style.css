@@ -377,6 +377,7 @@ pre.cmd { background: var(--bg2); border: 1px solid var(--line); border-radius: 
 kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 5px; color: var(--ink2); }
 
 /* ---------- Obsidian-style pages: files, graph, palette ---------- */
+.navbtn.first:not(:first-child) { margin-top: 9px; } .navbtn.first:not(:first-child)::after { content: ""; position: absolute; left: 14px; right: 14px; top: -7px; height: 1px; background: var(--line2); }
 .navbtn.cmdk { margin-top: 6px; border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; padding-top: 10px; }
 main:has(.filesview), main:has(.graphwrap) { padding: 0; overflow: hidden; }
 .kbdhint { font-size: 12px; }

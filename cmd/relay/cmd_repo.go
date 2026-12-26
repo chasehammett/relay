@@ -1,0 +1,79 @@
+package main
+
+// relay factory issues, import and pr: the line and the repository's host.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/chasehammett/relay/internal/factory"
+	"github.com/chasehammett/relay/internal/forge"
+)
+
+func forgeCommand(ctx context.Context, f *factory.Foreman, a factoryArgs) error {
+	c, err := forge.Open(ctx, f.Repo, "")
+	if err != nil {
+		return err
+	}
+	if a.sub == "pr" {
+		id, err := a.id()
+		if err != nil {
+			return err
+		}
+		link, err := forge.OpenItem(ctx, c, f, id)
+		if err == nil {
+			fmt.Println(link)
+		}
+		return err
+	}
+	issues, err := c.Issues(ctx, "")
+	if err != nil {
+		return err
+	}
+	if a.sub == "issues" {
+		taken := forge.Taken(f)
+		tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "ISSUE\tTITLE\tLABELS\tON THE LINE")
+		for _, is := range issues {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", forge.Ref(is.Number), is.Title, strings.Join(is.Labels, ", "), taken[is.URL])
+		}
+		return tw.Flush()
+	}
+	return importIssues(f, c, issues, a.pos)
+}
+
+// importIssues queues the open issues whose numbers are named.
+func importIssues(f *factory.Foreman, c *forge.Client, issues []forge.Issue, names []string) error {
+	if len(names) == 0 {
+		return errors.New("usage: relay factory import <number> [<number>]")
+	}
+	byNumber := map[int]forge.Issue{}
+	for _, is := range issues {
+		byNumber[is.Number] = is
+	}
+	var pick []forge.Issue
+	for _, p := range names {
+		n, err := strconv.Atoi(strings.TrimPrefix(p, "#"))
+		if err != nil {
+			return fmt.Errorf("%q is not an issue number", p)
+		}
+		is, ok := byNumber[n]
+		if !ok {
+			return fmt.Errorf("issue %d is not open on %s", n, c.Project)
+		}
+		pick = append(pick, is)
+	}
+	items, err := forge.Import(f, pick)
+	for _, it := range items {
+		fmt.Printf("queued %s at %s\n", it.ID, it.Stage)
+	}
+	if err == nil && len(items) < len(pick) {
+		fmt.Printf("%d already on the line\n", len(pick)-len(items))
+	}
+	return err
+}
