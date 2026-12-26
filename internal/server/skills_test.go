@@ -13,6 +13,7 @@ func call(t *testing.T, h http.Handler, method, path, body string, out any) int 
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Host = "127.0.0.1:7070"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if out != nil {

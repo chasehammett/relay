@@ -42,6 +42,7 @@ The panel calls a `relay` station a build, a `gate` a check and a `human` an app
 - **agent**: one call to one agent. The agent runs in a throwaway checkout of the item's code. It sees the item, the documents from earlier stations, and the diff so far. Its answer is the station's document. With `"pass": "verdict"`, the answer must end with `VERDICT: PASS` or `VERDICT: FAIL`. A model that leaves the line off is asked for it in the same conversation, up to twice; an answer still without one counts as a station error, never as a pass.
 - **relay**: the full planner → workers → verifier pipeline. The goal is the item plus every earlier station's document. A rework starts from the previous attempt's integration branch, with the feedback added to the goal. Each run is an ordinary relay run in `.relay/runs/<id>/`, so `relay view` and `relay pr` work on it.
 - **gate**: a shell command on the item's code. Exit 0 passes. `{branch}`, `{base}` and `{item}` are filled in, shell-quoted. With `"min_coverage": 80` it also reads the total coverage the command printed and fails under it.
+  A check runs code an agent wrote, so it sees only PATH, HOME, locale, proxy and toolchain variables, never your API keys or tokens. Name any others it needs in `"env"` (`TestGatesCannotReadKeys`). This is not a sandbox: the command still runs as you.
 - **publish**: pushes the item, opens a pull or merge request and waits for CI on that exact commit. A red build goes back to `on_fail` with the failing jobs and the end of their logs. With `"merge": true` it merges once CI passes.
 - **human**: the item waits for an operator to approve it or send it back. An operator's note becomes the rework feedback.
 
@@ -176,6 +177,7 @@ The Workflows page reads what the repository is built with (Go, Node, Python or 
 **Publish** adds a `publish` station at the end of the line, after your own decision if the line has one. Take the human station off for a line that goes from issue to merged change by itself. What it will and will not do:
 
 - It merges only with `"merge": true`, only the commit CI tested, and only after at least one check passed (`TestPublishMergesTheTestedCommitOnly`). If no check runs within 90 seconds, or all of them were skipped, the change stays open for you.
+- It leaves the merge to you when the change edits CI files or `relay.json`, since those decide what passes (`TestPublishLeavesCIChangesToYou`).
 - Branch protection still applies. When the host refuses the merge, the change stays open and the item says why.
 - It waits up to an hour for CI (`timeout_minutes`).
 
@@ -238,7 +240,7 @@ relay factory add -d "details" "Add rate limiting"          # from a terminal
 relay factory ls -server http://127.0.0.1:7070              # talk to a running serve
 ```
 
-The panel has seven pages. Number keys `1` to `7` switch between them, `N` adds a work item, `⌘K` (or `Ctrl+K`, `⌘P`) opens the command palette, `⌘O` opens a quick switcher over every file in the vault and the repository, and `Esc` closes things. The lamp in the sidebar shows whether the line is running, idle or stopped; click it to stop or start the line.
+The panel has ten pages in three groups: do the work, look at it, set it up. Number keys `1` to `9` switch between them, `N` adds a work item, `⌘K` (or `Ctrl+K`, `⌘P`) opens the command palette, `⌘O` opens a quick switcher over every file in the vault and the repository, and `Esc` closes things. The lamp in the sidebar shows whether the line is running, idle or stopped; click it to stop or start the line.
 
 - **Line**:
   - Counts across the top: items at work now, items waiting for you, queued, shipped today, done with no rework, and spend.
@@ -313,7 +315,7 @@ While `relay serve` runs, it owns the line (`.relay/factory/lock`). `relay facto
 relay ships as an app for macOS, Windows and Linux, built with [Wails](https://wails.io) in `desktop/`. Like the Claude and Slack desktop apps, it shows a web interface in a native window. It uses the system's own webview instead of bundling Chromium, so the app is about 20 MB: WebKit on macOS and Linux, WebView2 on Windows.
 
 - **Start page:** open a repository with a native folder picker, or pick a recent one. Folders that have no `relay.json`, or one without a factory line, are offered the starter config.
-- **The panel:** each repository's line runs in the app, on a random loopback port with a fresh token, and the window shows its panel. Opening another folder stops the current line after its running stations finish.
+- **The panel:** each repository's line runs in the app, on a random loopback port with a fresh token, and the window shows its panel. Opening another folder stops the current line. Work in progress is cut short and runs again next time, without counting as an error.
 - **Native menus:** File › Open Folder (⌘O or Ctrl+O), File › Start Page (⇧⌘H or Ctrl+Shift+H), File › Reload, Edit, and Window.
 - **One copy at a time:** launching it again brings the window forward, and a folder given on the command line opens there.
 - **Remembers and logs:** recent folders are kept in the user config folder (`relay/desktop.json`), and the line's log in the user cache folder (`relay/desktop.log`).
@@ -356,7 +358,7 @@ A binary named `relay-desktop` opens the window when started with no arguments, 
 
 ## Security
 
-- **Binding.** The panel binds to loopback by default. Any other address gets a generated token unless you set one. Every `/api` call must carry it as a Bearer header. The UI keeps the token in `sessionStorage` and sends it as a header, never as a cookie, so another site cannot make calls on your behalf.
+- **Binding.** The panel binds to loopback by default. Any other address gets a generated token unless you set one. Every `/api` call must carry it as a Bearer header. The UI keeps the token in `sessionStorage` and sends it as a header, never as a cookie, so another site cannot make calls on your behalf. Without a token the panel answers only to `localhost` names and refuses writes sent from another site's page (`TestPanelRefusesOtherSites`).
 - **Page.** The page has a strict CSP (`script-src 'self'`, no inline scripts or styles, `frame-ancestors 'none'`). All item text is inserted as text, never as HTML.
 - **Secrets.** API keys stay in the environment, and the panel shows only the variable's name. Header values are never sent to the panel. An edit that sends the placeholder back keeps the stored value (`TestConfigEditsValidateBeforeWriting`).
 - **Inputs.** Item artifacts are read by plain file name only, and names that try to leave the item's folder are refused.

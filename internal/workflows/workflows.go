@@ -106,6 +106,20 @@ func command(stacks []Stack, pick func(Stack) string) string {
 	return strings.Join(out, " && ")
 }
 
+// Gates are the checks a build should run in this repository: its tests and
+// lint. Empty when relay knows no command for it.
+func Gates(root string) []config.Gate {
+	out := []config.Gate{}
+	st := Detect(root)
+	if c := command(st, func(s Stack) string { return s.Test }); c != "" {
+		out = append(out, config.Gate{Name: "test", Run: c})
+	}
+	if c := command(st, func(s Stack) string { return s.Lint }); c != "" {
+		out = append(out, config.Gate{Name: "lint", Run: c})
+	}
+	return out
+}
+
 // Workflow is a ready-made station.
 type Workflow struct {
 	ID    string       `json:"id"`

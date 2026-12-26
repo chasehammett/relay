@@ -5,7 +5,7 @@ package main
 // relay desktop: the control panel in a native window. It runs the same
 // server as relay serve on a random loopback port, with a fresh token, and
 // points a system webview (WebKit on macOS and Linux, WebView2 on Windows)
-// at it. Closing the window stops the line after running stations finish.
+// at it. Closing the window stops the line; work in progress runs again next time.
 
 import (
 	"context"

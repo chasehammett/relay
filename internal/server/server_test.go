@@ -77,7 +77,7 @@ func do(t *testing.T, ts *httptest.Server, token, method, path, body string) (in
 		rd = strings.NewReader(body)
 	}
 	req, _ := http.NewRequest(method, ts.URL+path, rd)
-	if body != "" {
+	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {

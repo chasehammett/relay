@@ -85,6 +85,9 @@ type Stage struct {
 	Skills []string `json:"skills,omitempty"`
 	Run    string   `json:"run,omitempty"`  // gate command; {branch}, {base} and {item} are filled in
 	Pass   string   `json:"pass,omitempty"` // agent stages: output (default) or verdict
+	// Env names extra environment variables a gate's command may see. It runs
+	// code an agent wrote, so by default it gets no keys or tokens.
+	Env []string `json:"env,omitempty"`
 	// MinCoverage makes a gate read the total test coverage its command
 	// prints and fail under this percentage.
 	MinCoverage float64 `json:"min_coverage,omitempty"`

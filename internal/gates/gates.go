@@ -5,7 +5,6 @@ package gates
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"path"
 	"sort"
 	"strings"
@@ -54,9 +53,7 @@ func run(ctx context.Context, dir string, gs []config.Gate, changed []string) ([
 		}
 		gctx, span := telemetry.Tracer().Start(ctx, "relay.gate "+g.Name, trace.WithAttributes(telemetry.GateName.String(g.Name)))
 		cctx, cancel := context.WithTimeout(gctx, timeout)
-		cmd := exec.CommandContext(cctx, "sh", "-c", g.Run)
-		cmd.Dir = dir
-		b, err := cmd.CombinedOutput()
+		b, err := agent.Shell(cctx, dir, g.Run, g.Env)
 		cancel()
 		span.SetAttributes(telemetry.GatePass.Bool(err == nil))
 		if err != nil {

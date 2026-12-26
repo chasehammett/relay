@@ -228,7 +228,7 @@ func writeFile(root, path, content string) (string, error) {
 // The command runs in its own process group, which is killed on timeout, and
 // output stops being awaited 2s after that, so a background child cannot keep
 // the call alive (review finding: a 1s limit took 20s). It sees only a
-// scrubbed environment (shellEnvironment), never relay's API keys or cloud
+// scrubbed environment (ShellEnvironment), never relay's API keys or cloud
 // credentials. It is still not a sandbox: it runs as you, on your machine.
 func runCommand(ctx context.Context, root, command string, timeout time.Duration, extraEnv []string) (string, error) {
 	if timeout <= 0 {
@@ -238,7 +238,7 @@ func runCommand(ctx context.Context, root, command string, timeout time.Duration
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "sh", "-c", command)
 	cmd.Dir = root
-	cmd.Env = shellEnvironment(os.Environ(), extraEnv)
+	cmd.Env = ShellEnvironment(os.Environ(), extraEnv)
 	ownProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	b, err := cmd.CombinedOutput()
@@ -263,8 +263,8 @@ var shellPassthrough = map[string]bool{
 	"SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 }
 
-// shellEnvironment filters env down to the passthrough list plus extra names.
-func shellEnvironment(env, extra []string) []string {
+// ShellEnvironment filters env down to the passthrough list plus extra names.
+func ShellEnvironment(env, extra []string) []string {
 	keep := map[string]bool{}
 	for _, k := range extra {
 		keep[k] = true

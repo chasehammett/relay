@@ -138,8 +138,8 @@ func OpenStore(dir string) (*Store, error) {
 			it.Status = Queued
 			if n := len(it.History); n > 0 && it.History[n-1].Ended.IsZero() {
 				it.History[n-1].Ended = time.Now()
-				it.History[n-1].Result = "error"
-				it.History[n-1].Summary = "interrupted: relay stopped while this stage ran"
+				it.History[n-1].Result = interrupted
+				it.History[n-1].Summary = "relay stopped while this station ran"
 			}
 		}
 		s.items[it.ID] = &it

@@ -60,11 +60,16 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // Open prepares a run: records the base commit, creates the integration
 // branch and its worktree under .relay/ (excluded from git status).
 func Open(ctx context.Context, dir, runID string) (*Repo, error) {
+	if dirty, _ := git(ctx, dir, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
+		return nil, fmt.Errorf("working tree has uncommitted changes; commit or stash first (relay starts from HEAD)")
+	}
 	return OpenAt(ctx, dir, runID, "HEAD")
 }
 
 // OpenAt is Open starting from ref instead of HEAD. The factory uses it to
-// build a rework on top of the previous attempt's integration branch.
+// build a rework on top of the previous attempt's integration branch. It
+// works from a commit in its own worktree, so uncommitted edits in the
+// checkout do not matter.
 func OpenAt(ctx context.Context, dir, runID, ref string) (*Repo, error) {
 	root, err := git(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -76,9 +81,6 @@ func OpenAt(ctx context.Context, dir, runID, ref string) (*Repo, error) {
 			return nil, fmt.Errorf("repository has no commits: %w", err)
 		}
 		return nil, fmt.Errorf("cannot start from %s: %w", ref, err)
-	}
-	if dirty, _ := git(ctx, root, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
-		return nil, fmt.Errorf("working tree has uncommitted changes; commit or stash first (relay starts from HEAD)")
 	}
 	if err := exclude(root, ".relay/"); err != nil {
 		return nil, err

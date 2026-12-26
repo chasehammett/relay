@@ -202,7 +202,7 @@ func localFactory(ctx context.Context, f *factory.Foreman, a factoryArgs) error 
 			_ = printItems(os.Stdout, f.Store.List())
 			return err
 		}
-		fmt.Fprintln(os.Stderr, "running the line; Ctrl-C to stop (running stations finish first)")
+		fmt.Fprintln(os.Stderr, "running the line; Ctrl-C to stop (work in progress is cut short and runs again next time)")
 		f.Run(ctx)
 		return nil
 	}
@@ -285,7 +285,7 @@ func (r remote) call(method, path string, body, out any) error {
 	if err != nil {
 		return err
 	}
-	if body != nil {
+	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if t := os.Getenv("RELAY_TOKEN"); t != "" {
@@ -327,6 +327,8 @@ func remoteFactory(base string, a factoryArgs) error {
 		return printItems(os.Stdout, st.Items)
 	case "run":
 		return errors.New("relay serve is already running the line")
+	case "issues", "import", "pr", "workflows", "ci", "graph", "lint":
+		return fmt.Errorf("%s reads the repository itself; run it there without -server", a.sub)
 	case "vault", "lessons":
 		return fmt.Errorf("relay serve keeps .relay/vault up to date while it runs; read it there (lessons are in .relay/vault/LESSONS.md)")
 	case "show", "approve", "reject", "retry", "cancel":

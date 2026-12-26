@@ -108,7 +108,7 @@ relay factory add "Add rate limiting to /login"
 - **GitHub and GitLab.** Queue open issues, or have relay pick up the ones you label, and send finished work back as a pull or merge request.
 - **Workflows.** Add test, coverage, lint and security stations with one click, write a CI file for hosted or self-hosted runners, and have the line wait for CI and merge.
 - **A vault you can open in Obsidian.** The line writes itself out to `.relay/vault` as an ICM workspace: plain Markdown with properties and `[[wikilinks]]`, a catalog note per folder, stations numbered in order, and each item's documents numbered in the order they were made. A person can browse it in Obsidian's graph view; an agent with no memory of the run can open `AGENTS.md` and walk it.
-- **Panel.** The panel has seven pages:
+- **Panel.** The main pages:
   - **Line**: the board, with live tool calls on every card and a floor activity feed.
   - **Item**: the history, rendered documents, the diff, and a live log.
   - **Console**: run one agent on one task and watch the harness work, on its own branch.
@@ -284,7 +284,7 @@ Both run in CI. Lint is clean:
 - no non-test function exceeds a cyclomatic complexity of 15;
 - every file, function and test the docs mention exists (`scripts/check_docs.py`).
 
-There are 211 tests, all run under the race detector. Coverage is 55–98% per internal package. The CLI is tested end to end by building the binary and running it.
+Every package has tests, all run under the race detector. The CLI is tested end to end by building the binary and running it.
 - **Pipeline tests:** run on real git repositories with scripted agents.
 - **Harness tests:** a purpose-built repository whose history covers every mining rule: a new function, a bug fix, a flaky test, docs-only, tests-only and no-op commits. Adversarial solvers rewrite hidden tests, delete tests, introduce regressions, and try to read the fix from git history.
 - **Chaos tests:** take down each role on purpose.

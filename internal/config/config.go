@@ -79,6 +79,9 @@ type Gate struct {
 	// On the merged result the gate always runs in full ({packages} = ./...,
 	// {files} = .). Default "all": run as written every time.
 	Scope string `json:"scope,omitempty"`
+	// Env names extra environment variables the command may see. A gate runs
+	// code an agent wrote, so by default it gets no keys or tokens.
+	Env []string `json:"env,omitempty"`
 }
 
 // ScopeChanged limits a gate to what a task changed.

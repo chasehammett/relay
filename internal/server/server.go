@@ -16,7 +16,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -109,13 +111,44 @@ func (s *Server) auth(h http.Handler) http.Handler {
 				fail(w, http.StatusUnauthorized, errors.New("a valid token is required"))
 				return
 			}
+		} else if err := localCaller(r); err != nil {
+			fail(w, http.StatusForbidden, err)
+			return
 		}
-		if r.Method != http.MethodGet && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") && r.ContentLength != 0 {
+		// Every write needs this header, even one without a body: another site
+		// cannot send it without asking first, and relay never says yes.
+		if r.Method != http.MethodGet && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 			fail(w, http.StatusUnsupportedMediaType, errors.New("send JSON"))
 			return
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// localCaller guards a panel that has no token. The Host must be this
+// machine's own name, so a site that points its domain at 127.0.0.1 is
+// refused, and a write must not come from another site's page.
+func localCaller(r *http.Request) error {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+		return errors.New("without a token the panel only answers on localhost; start it with -token to use another name")
+	}
+	if r.Method == http.MethodGet {
+		return nil
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return errors.New("this request came from another site")
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		if u, err := url.Parse(o); err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return errors.New("this request came from another site")
+		}
+	}
+	return nil
 }
 
 func reply(w http.ResponseWriter, v any) {

@@ -55,7 +55,7 @@ type Foreman struct {
 // an agent builder for a config (config.NewBuilder in production).
 func NewForeman(repo string, cfg *config.Config, cfgPath string, store *Store, build func(*config.Config) *config.Builder) (*Foreman, error) {
 	if cfg.Factory == nil {
-		return nil, errors.New("the config has no factory blueprint; add one with relay init -factory or in the control panel")
+		return nil, errors.New("the config has no factory blueprint; add one with: relay init -factory")
 	}
 	return &Foreman{Repo: repo, Store: store, cfg: cfg, cfgPath: cfgPath, newB: build, agents: build(cfg),
 		cancel: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), Log: io.Discard}, nil
@@ -262,6 +262,12 @@ func (f *Foreman) schedule(ctx context.Context) {
 // start moves a queued item into its station and runs the station in the
 // background. It reports whether the item started.
 func (f *Foreman) start(ctx context.Context, it *Item, st config.Stage) bool {
+	f.mu.Lock()
+	_, leaving := f.cancel[it.ID]
+	f.mu.Unlock()
+	if leaving { // canceled and retried, but the old visit has not stopped yet
+		return false
+	}
 	visit := it.Visits[st.Name] + 1
 	ag, err := f.stageAgent(st, visit-1)
 	if err != nil {
@@ -300,10 +306,13 @@ func (f *Foreman) start(ctx context.Context, it *Item, st config.Stage) bool {
 		defer cancel()
 		f.logf("%s: %s visit %d (%s)", started.ID, st.Name, visit, who)
 		o := f.runStage(sctx, started, st, visit, ag)
+		if ctx.Err() != nil && o.result != "pass" {
+			o.result, o.summary = interrupted, "relay stopped while this station ran"
+		}
 		f.mu.Lock()
 		delete(f.cancel, started.ID)
 		f.mu.Unlock()
-		f.finish(started.ID, st, o)
+		f.finish(started.ID, st, visit, o)
 		f.Wake()
 	}()
 	return true
@@ -339,7 +348,7 @@ func (f *Foreman) runStage(ctx context.Context, it *Item, st config.Stage, visit
 }
 
 // finish records a stage visit's outcome and moves the item on.
-func (f *Foreman) finish(id string, st config.Stage, o outcome) {
+func (f *Foreman) finish(id string, st config.Stage, visit int, o outcome) {
 	var art string
 	if o.artifact != "" {
 		it, err := f.Store.Get(id)
@@ -353,7 +362,8 @@ func (f *Foreman) finish(id string, st config.Stage, o outcome) {
 	var lesson *Lesson
 	f.flow.Lock()
 	it, err := f.Store.Update(id, func(x *Item) error {
-		if x.Status == Canceled {
+		// Canceled, or canceled and queued again: this visit no longer counts.
+		if x.Status != Running || x.Stage != st.Name || x.Visits[st.Name] != visit {
 			return errSkip
 		}
 		record(x, st, o, art)
@@ -400,6 +410,10 @@ func record(x *Item, st config.Stage, o outcome, art string) {
 	}
 }
 
+// interrupted is a visit relay itself cut short by stopping. It runs again
+// and does not count as an error.
+const interrupted = "interrupted"
+
 // advance applies a stage result to an item and returns the item's new
 // status if it reached the end (done or failed), else "".
 func advance(x *Item, bp *config.Factory, st config.Stage, result, summary string) string {
@@ -408,6 +422,9 @@ func advance(x *Item, bp *config.Factory, st config.Stage, result, summary strin
 		return passOn(x, bp, st)
 	case "fail", "rejected":
 		return sendBack(x, st, summary)
+	case interrupted:
+		x.Status = Queued
+		return ""
 	}
 	return retryStation(x, st, summary)
 }

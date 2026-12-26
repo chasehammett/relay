@@ -19,6 +19,7 @@ import (
 	"github.com/chasehammett/relay/internal/forge"
 	"github.com/chasehammett/relay/internal/models"
 	"github.com/chasehammett/relay/internal/server"
+	"github.com/chasehammett/relay/internal/workflows"
 	"github.com/chasehammett/relay/internal/workspace"
 )
 
@@ -87,13 +88,23 @@ func Serve(ctx context.Context, f *factory.Foreman, ln net.Listener, token strin
 	return err
 }
 
+// Starter is the sample config with the checks that fit the repository in dir.
+func Starter(dir string) ([]byte, error) {
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(config.Sample), &raw); err != nil {
+		return nil, err
+	}
+	raw["gates"], _ = json.Marshal(workflows.Gates(dir))
+	return models.MarshalConfig(raw)
+}
+
 // InitFactory adds the default blueprint to the config at path, creating the
 // starter config first if there is none. Its stations use the worker role
 // for cheap work and the verifier role for reviews.
 func InitFactory(path string) error {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		b, err = []byte(config.Sample), nil
+		b, err = Starter(filepath.Dir(path))
 	}
 	if err != nil {
 		return err

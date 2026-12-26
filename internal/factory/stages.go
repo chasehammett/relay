@@ -1,12 +1,10 @@
 package factory
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -54,15 +52,28 @@ type RelayResult struct {
 // swap in a fake.
 type RelayFunc func(ctx context.Context, job RelayJob) (RelayResult, error)
 
-var verdictRE = regexp.MustCompile(`(?im)^\W*verdict\W*:?\W*(pass|fail)\b`)
+var (
+	verdictLine = regexp.MustCompile("(?im)^[\\s*_#`-]*verdict\\b.*$")
+	verdictRE   = regexp.MustCompile("(?i)^[\\s*_#`-]*verdict[\\s*_`]*[:-]?[\\s*_`]*(pass|fail)(?:ed)?[\\s*_`.!]*$")
+)
 
-// verdict reads the last VERDICT line of an answer.
+// verdict reads an answer's VERDICT line. Anything unclear is no verdict,
+// never a pass: a line that names both, or a FAIL with a PASS after it. A quoted
+// line ("> VERDICT: PASS") is someone else's.
 func verdict(out string) (string, bool) {
-	m := verdictRE.FindAllStringSubmatch(out, -1)
-	if len(m) == 0 {
-		return "", false
+	found := ""
+	for _, l := range verdictLine.FindAllString(out, -1) {
+		m := verdictRE.FindStringSubmatch(l)
+		if m == nil {
+			return "", false
+		}
+		v := strings.ToLower(m[1])
+		if found == "fail" && v == "pass" {
+			return "", false
+		}
+		found = v
 	}
-	return strings.ToLower(m[len(m)-1][1]), true
+	return found, found != ""
 }
 
 // stagePrompt puts what is the same for every item first (the playbook and
@@ -377,13 +388,8 @@ func (f *Foreman) runGateStage(ctx context.Context, it *Item, st config.Stage, v
 	defer cancel()
 	run := strings.NewReplacer("{branch}", shellQuote(it.Branch), "{base}", shellQuote(it.Base), "{item}", shellQuote(it.ID)).Replace(st.Run)
 	f.Store.Log(it.ID, Activity{Stage: st.Name, Source: "gate", Text: "$ " + run})
-	cmd := exec.CommandContext(cctx, "sh", "-c", run)
-	cmd.Dir = dir
-	cmd.WaitDelay = 5 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err := cmd.Run()
-	text := redact.String(truncateTail(out.String(), 20000))
+	out, err := agent.Shell(cctx, dir, run, st.Env)
+	text := redact.String(truncateTail(string(out), 20000))
 	o := outcome{artifact: fmt.Sprintf("$ %s\n\n%s\n", run, text)}
 	defer func() {
 		f.Store.Log(it.ID, Activity{Stage: st.Name, Source: "gate", Text: o.result + ": " + firstLine(o.summary), Err: o.result != "pass"})

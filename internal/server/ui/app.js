@@ -65,7 +65,8 @@ const token = () => sessionStorage.getItem("relay-token") || "";
 async function api(method, path, body) {
   const opt = { method, headers: {} };
   if (token()) opt.headers.Authorization = "Bearer " + token();
-  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  if (method !== "GET") opt.headers["Content-Type"] = "application/json";
+  if (body !== undefined) opt.body = JSON.stringify(body);
   const r = await fetch(path, opt);
   if (r.status === 401) { askToken(); throw new Error("a token is required"); }
   const data = (r.headers.get("Content-Type") || "").includes("json") ? await r.json() : await r.text();

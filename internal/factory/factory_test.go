@@ -380,8 +380,15 @@ func TestWIPLimit(t *testing.T) {
 		mu.Lock()
 		inflight++
 		peak = max(peak, inflight)
+		both := peak >= 2
 		mu.Unlock()
-		time.Sleep(60 * time.Millisecond)
+		for end := time.Now().Add(5 * time.Second); !both && time.Now().Before(end); { // the first waits for company
+			time.Sleep(5 * time.Millisecond)
+			mu.Lock()
+			both = peak >= 2
+			mu.Unlock()
+		}
+		time.Sleep(20 * time.Millisecond) // long enough for a third to show up
 		mu.Lock()
 		inflight--
 		mu.Unlock()
@@ -458,7 +465,7 @@ func TestStoreRecoversAndLocks(t *testing.T) {
 	}
 	defer s2.Close()
 	got, _ := s2.Get(it.ID)
-	if got.Status != Queued || got.History[0].Result != "error" {
+	if got.Status != Queued || got.History[0].Result != interrupted {
 		t.Fatalf("recovered item: %s %q", got.Status, got.History[0].Result)
 	}
 	if _, err := s2.ReadArtifact(it.ID, "../../lock"); err == nil {

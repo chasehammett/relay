@@ -3,7 +3,7 @@ package main
 // App is the desktop app's Go side: it opens a repository's line, serves
 // the control panel on a loopback port with a fresh token, and points the
 // window at it. Opening another folder stops the current line first,
-// after its running stations finish.
+// and work in progress runs again next time.
 
 import (
 	"context"

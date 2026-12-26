@@ -104,12 +104,36 @@ func (p *Publisher) Run(ctx context.Context, it *factory.Item, st config.Stage, 
 	if !st.Merge {
 		return r, nil
 	}
-	if err := c.Merge(ctx, r.URL, sha); err != nil {
-		r.Summary = fmt.Sprintf("CI passed, but %s would not merge it: %v. It is open for you.", c.Host, err)
-		return r, nil
-	}
-	r.Summary = "CI passed and the " + c.ChangeName() + " is merged."
+	r.Summary = p.merge(ctx, c, it.Base, sha, r.URL)
 	return r, nil
+}
+
+// merge merges a change that passed CI and says how it went. A change it
+// cannot merge stays open; the work itself is still done.
+func (p *Publisher) merge(ctx context.Context, c *Client, base, sha, link string) string {
+	if touched := judges(ctx, p.Repo, base, sha); touched != "" {
+		return "CI passed, but this change edits " + touched + ", which decides what passes. It is open for you to merge."
+	}
+	if err := c.Merge(ctx, link, sha); err != nil {
+		return fmt.Sprintf("CI passed, but %s would not merge it: %v. It is open for you.", c.Host, err)
+	}
+	return "CI passed and the " + c.ChangeName() + " is merged."
+}
+
+// judges names a file the change edits that decides whether changes pass.
+// relay does not merge those by itself: the work must not mark its own test.
+func judges(ctx context.Context, repo, base, sha string) string {
+	files, err := workspace.ChangedFiles(ctx, repo, base, sha)
+	if err != nil {
+		return "files relay could not list"
+	}
+	for _, f := range files {
+		f = strings.Trim(f, `"`) // git quotes unusual names
+		if strings.HasPrefix(f, ".github/") || strings.HasPrefix(f, ".gitlab") || f == "relay.json" {
+			return f
+		}
+	}
+	return ""
 }
 
 // wait polls CI until it is decided. A pass must be seen twice, since a

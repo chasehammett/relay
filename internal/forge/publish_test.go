@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -123,5 +125,31 @@ func TestLogRedirectDropsTheToken(t *testing.T) {
 	hop := serve(t, GitHub, func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, c.Base+"/log", http.StatusFound) })
 	if _, code, next, err := hop.raw(context.Background(), hop.Base+"/x", "tok"); err != nil || code != 302 || next != c.Base+"/log" {
 		t.Fatalf("a redirect must come back unfollowed: %d %s %v", code, next, err)
+	}
+}
+
+func TestPublishLeavesCIChangesToYou(t *testing.T) {
+	merged := false
+	p, it, _ := ready(t, GitHub, func(w http.ResponseWriter, r *http.Request) {
+		switch path := r.URL.EscapedPath(); {
+		case strings.HasSuffix(path, "/merge"):
+			merged = true
+		case strings.HasSuffix(path, "/check-runs"):
+			io.WriteString(w, `{"check_runs":[{"status":"completed","conclusion":"success"}]}`)
+		default:
+			io.WriteString(w, `{"default_branch":"main","html_url":"https://x/pull/8"}`)
+		}
+	})
+	if err := os.MkdirAll(filepath.Join(p.Repo, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Repo, ".github", "workflows", "ci.yml"), []byte("on: push"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, p.Repo, "add", ".github")
+	run(t, p.Repo, "commit", "-q", "-m", "ci")
+	r, err := p.Run(context.Background(), it, config.Stage{Merge: true}, func(string) {})
+	if err != nil || !r.Passed || merged || !strings.Contains(r.Summary, ".github/workflows/ci.yml") {
+		t.Fatalf("merged=%v %+v %v", merged, r, err)
 	}
 }

@@ -26,6 +26,6 @@ func cmdDoctor(ctx context.Context, args []string) error {
 	if doctor.Failed(checks) {
 		return errors.New("doctor found problems; fix the FAIL lines above")
 	}
-	fmt.Println("\nall set")
+	fmt.Println("\nno problems found (gate commands were looked up, not run)")
 	return nil
 }

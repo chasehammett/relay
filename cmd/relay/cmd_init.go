@@ -4,8 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 
-	"github.com/chasehammett/relay/internal/config"
 	"github.com/chasehammett/relay/internal/panel"
 )
 
@@ -20,10 +20,14 @@ func cmdInit(args []string) error {
 	if _, err := os.Stat(*cfgPath); err == nil {
 		return fmt.Errorf("%s already exists", *cfgPath)
 	}
-	if err := os.WriteFile(*cfgPath, []byte(config.Sample), 0o644); err != nil {
+	b, err := panel.Starter(filepath.Dir(*cfgPath))
+	if err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s. Enable Ergo in the Bedrock console, edit gates for your project, then run relay doctor.\n", *cfgPath)
+	if err := os.WriteFile(*cfgPath, b, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s. It is set up for Amazon Bedrock; edit agents to use another provider. Check the gates fit your project, then run relay doctor.\n", *cfgPath)
 	return nil
 }
 
