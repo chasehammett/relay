@@ -61,6 +61,7 @@ type HarnessStats struct {
 	ChecksFailed int `json:"checks_failed"`
 	Retries      int `json:"retries,omitempty"`  // turns retried in place after a transient error
 	Required     int `json:"required,omitempty"` // follow-ups for an answer missing what the caller needs
+	Unparsed     int `json:"unparsed,omitempty"` // replies that tried to call a tool but could not be read
 }
 
 // HarnessEvent is one step of the loop, for live display (relay agent).
@@ -181,6 +182,12 @@ func (h harness) run(ctx context.Context, m chatModel, req Request) (Result, err
 				t.Calls, t.Text = calls, rest
 				st.Repaired += len(calls)
 				emit(HarnessEvent{Kind: "repair", Detail: fmt.Sprintf("%d tool call(s) written as text", len(calls))})
+			} else if st.Unparsed < maxUnparsed && looksLikeCall(t.Text, tools) {
+				// A broken call is not an answer: say so and let it try again.
+				st.Unparsed++
+				emit(HarnessEvent{Kind: "repair", Detail: "a tool call could not be read; asked again", Err: true})
+				msgs = append(msgs, hMsg{Role: "assistant", Text: t.Text}, hMsg{Role: "user", Text: unparsedCall})
+				continue
 			}
 		}
 		msgs = append(msgs, hMsg{Role: "assistant", Text: t.Text, Calls: t.Calls})
@@ -242,6 +249,12 @@ func (h harness) notDone(ctx context.Context, req Request, t hTurn, st *HarnessS
 	}
 	return "", false
 }
+
+// maxUnparsed is how many unreadable tool calls a call answers with a
+// correction before the reply is taken as it is.
+const maxUnparsed = 2
+
+const unparsedCall = "Your last reply tried to call a tool, but the call could not be read: the arguments must be valid JSON. Escape every double quote inside a string as \\\" and every line break as \\n, or use your tool-calling format. For a change to part of a file, use edit_file with old text copied exactly from read_file. Send the call again."
 
 // maxRequire is how many times a Require follow-up is sent in one call.
 const maxRequire = 2

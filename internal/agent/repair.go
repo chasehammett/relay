@@ -158,10 +158,82 @@ func parseArgs(raw string) (map[string]any, bool, error) {
 		fixed = obj
 	}
 	fixed = trailingComma.ReplaceAllString(fixed, "$1")
-	if err := json.Unmarshal([]byte(fixed), &in); err != nil {
-		return nil, false, err
+	err := json.Unmarshal([]byte(fixed), &in)
+	if err != nil {
+		// Code in a string value is where small models break JSON: a raw
+		// newline, or a quote left unescaped (Python's """ docstrings).
+		if json.Unmarshal([]byte(escapeStrings(fixed)), &in) != nil {
+			return nil, false, err
+		}
 	}
 	return in, true, nil
+}
+
+// escapeStrings repairs string values in almost-JSON: raw newlines, tabs and
+// carriage returns become escapes, and a quote inside a string is escaped
+// unless what follows it (after spaces) could end the value: , } ] : or the
+// end of the text. A string that itself holds `", ` is not recoverable.
+func escapeStrings(s string) string {
+	var b strings.Builder
+	inStr, esc := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case !inStr:
+			if c == '"' {
+				inStr = true
+			}
+			b.WriteByte(c)
+		case esc:
+			esc = false
+			b.WriteByte(c)
+		case c == '\\':
+			esc = true
+			b.WriteByte(c)
+		case c == '\n':
+			b.WriteString(`\n`)
+		case c == '\r':
+			b.WriteString(`\r`)
+		case c == '\t':
+			b.WriteString(`\t`)
+		case c == '"':
+			if endsValue(s[i+1:]) {
+				inStr = false
+				b.WriteByte(c)
+			} else {
+				b.WriteString(`\"`)
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// endsValue reports whether rest, after spaces, starts the way text after a
+// JSON string can.
+func endsValue(rest string) bool {
+	t := strings.TrimLeft(rest, " \t\r\n")
+	return t == "" || strings.IndexByte(",}]:", t[0]) >= 0
+}
+
+// looksLikeCall reports whether a reply that yielded no calls was trying to
+// make one: a <tool_call> tag, or a "name" naming one of the tools beside
+// "arguments" or "parameters". The harness then says the call was broken
+// instead of taking the reply as the final answer.
+func looksLikeCall(text string, tools []toolSpec) bool {
+	if strings.Contains(text, "<tool_call>") || strings.Contains(text, "<function=") {
+		return true
+	}
+	if !strings.Contains(text, `"arguments"`) && !strings.Contains(text, `"parameters"`) {
+		return false
+	}
+	for _, t := range tools {
+		if strings.Contains(text, `"name": "`+t.Name+`"`) || strings.Contains(text, `"name":"`+t.Name+`"`) {
+			return true
+		}
+	}
+	return false
 }
 
 func stripFence(s string) string {

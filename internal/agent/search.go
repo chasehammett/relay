@@ -58,7 +58,11 @@ func editFile(root, p, old, repl string, all bool) (string, error) {
 	}
 	start, end, ok := looseMatch(src, old)
 	if !ok {
-		return "", fmt.Errorf("old was not found in %s. It must match the file exactly, including indentation; read the file again and copy the lines", p)
+		msg := fmt.Sprintf("old was not found in %s. It must match the file exactly, including indentation", p)
+		if near := nearest(src, old); near != "" {
+			return "", fmt.Errorf("%s. The closest lines in the file are these; copy old from them exactly (without the line numbers):\n%s", msg, near)
+		}
+		return "", fmt.Errorf("%s; read the file again and copy the lines", msg)
 	}
 	out := src[:start] + repl + src[end:]
 	if err := os.WriteFile(full, []byte(out), 0o644); err != nil {
@@ -282,4 +286,50 @@ func grepFile(full string, re *regexp.Regexp, limit int) []string {
 		}
 	}
 	return out
+}
+
+// nearest finds the part of src most like old, for an edit that missed: the
+// window of the same number of lines whose words overlap old's the most. It
+// returns those lines numbered, plus one of context each side, or "" when
+// nothing shares a word. The model can then copy text that is really there.
+func nearest(src, old string) string {
+	lines := strings.Split(src, "\n")
+	want := strings.Split(strings.Trim(old, "\n"), "\n")
+	if len(lines) == 0 || len(want) == 0 || len(want) > 200 {
+		return ""
+	}
+	words := func(ls []string) map[string]bool {
+		m := map[string]bool{}
+		for _, l := range ls {
+			for _, w := range strings.FieldsFunc(l, func(r rune) bool {
+				return !(r == '_' || r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z')
+			}) {
+				m[w] = true
+			}
+		}
+		return m
+	}
+	target := words(want)
+	best, bestAt := 0, -1
+	for i := 0; i+len(want) <= len(lines) || (i == 0 && len(lines) < len(want)); i++ {
+		end := min(len(lines), i+len(want))
+		score := 0
+		for w := range words(lines[i:end]) {
+			if target[w] {
+				score++
+			}
+		}
+		if score > best {
+			best, bestAt = score, i
+		}
+	}
+	if bestAt < 0 || best*3 < len(target) { // under a third of old's words: no real match
+		return ""
+	}
+	from, to := max(0, bestAt-1), min(len(lines), bestAt+len(want)+1)
+	var b strings.Builder
+	for i := from; i < to; i++ {
+		fmt.Fprintf(&b, "%5d  %s\n", i+1, lines[i])
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
